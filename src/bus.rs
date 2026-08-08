@@ -10,17 +10,72 @@ const CARTRIDGE_PRG_START: u16 = 0x8000;
 // Only convention, dont say unimplemented_read_value its true
 const UNIMPLEMENTED_READ_VALUE: u8 = 0x00;
 
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BusAccess {
+    Read { address: u16, value: u8 },
+    Write { address: u16, value: u8 },
+}
+
 #[derive(Debug)]
 pub struct CpuBus {
     ram: [u8; CPU_RAM_SIZE],
     cartridge: Cartridge,
+
+    #[cfg(test)]
+    read_log: Vec<(u16, u8)>,
+
+    #[cfg(test)]
+    write_log: Vec<(u16, u8)>,
+
+    #[cfg(test)]
+    access_log: Vec<BusAccess>,
 }
 
 impl CpuBus {
+    #[cfg(test)]
+    pub(crate) fn clear_read_log(&mut self) {
+        self.read_log.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_log(&self) -> &[(u16, u8)] {
+        &self.read_log
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_write_log(&mut self) {
+        self.write_log.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn write_log(&self) -> &[(u16, u8)] {
+        &self.write_log
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_access_log(&mut self) {
+        self.access_log.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn access_log(&self) -> &[BusAccess] {
+        &self.access_log
+    }
+
     pub fn new(cartridge: Cartridge) -> Self {
         Self {
             ram: [0; CPU_RAM_SIZE],
             cartridge,
+
+            #[cfg(test)]
+            read_log: Vec::new(),
+
+            #[cfg(test)]
+            write_log: Vec::new(),
+
+            #[cfg(test)]
+            access_log: Vec::new(),
         }
     }
 
@@ -29,7 +84,7 @@ impl CpuBus {
     }
 
     pub fn read(&mut self, address: u16) -> u8 {
-        match address {
+        let value = match address {
             0x0000..=CPU_RAM_MIRROR_END => {
                 let index = Self::ram_index(address);
                 self.ram[index]
@@ -41,10 +96,24 @@ impl CpuBus {
                 .unwrap_or(UNIMPLEMENTED_READ_VALUE),
 
             _ => UNIMPLEMENTED_READ_VALUE,
+        };
+        #[cfg(test)]
+        {
+            self.read_log.push((address, value));
+
+            self.access_log.push(BusAccess::Read { address, value });
         }
+
+        value
     }
 
     pub fn write(&mut self, address: u16, value: u8) {
+        #[cfg(test)]
+        {
+            self.write_log.push((address, value));
+            self.access_log.push(BusAccess::Write { address, value });
+        }
+
         match address {
             0x0000..=CPU_RAM_MIRROR_END => {
                 let index = Self::ram_index(address);
@@ -240,5 +309,73 @@ mod tests {
 
         bus.write(0x8000, 0xFF);
         assert_eq!(bus.read(0x8000), 0x00);
+    }
+
+    #[test]
+    fn read_log_records_address_and_returned_value() {
+        let rom = build_nrom_rom(1);
+        let mut bus = build_test_bus(&rom);
+
+        bus.write(0x0002, 0xAB);
+        bus.clear_read_log();
+        bus.clear_write_log();
+
+        assert_eq!(bus.read(0x0002), 0xAB);
+        assert_eq!(bus.read(0x2000), UNIMPLEMENTED_READ_VALUE);
+
+        assert_eq!(
+            bus.read_log(),
+            &[(0x0002, 0xAB), (0x2000, UNIMPLEMENTED_READ_VALUE),]
+        );
+    }
+
+    #[test]
+    fn write_log_records_internal_and_unimplemented_writes() {
+        let rom = build_nrom_rom(1);
+        let mut bus = build_test_bus(&rom);
+
+        bus.clear_write_log();
+
+        bus.write(0x0002, 0xAB);
+        bus.write(0x2000, 0xCD);
+
+        assert_eq!(bus.write_log(), &[(0x0002, 0xAB), (0x2000, 0xCD),]);
+
+        bus.clear_write_log();
+        assert!(bus.write_log().is_empty());
+    }
+
+    #[test]
+    fn access_log_records_reads_and_writes_in_order() {
+        let rom = build_nrom_rom(1);
+        let mut bus = build_test_bus(&rom);
+
+        bus.write(0x0002, 0xAB);
+        bus.clear_access_log();
+
+        assert_eq!(bus.read(0x0002), 0xAB);
+        bus.write(0x0003, 0xCD);
+        assert_eq!(bus.read(0x2000), UNIMPLEMENTED_READ_VALUE);
+
+        assert_eq!(
+            bus.access_log(),
+            &[
+                BusAccess::Read {
+                    address: 0x0002,
+                    value: 0xAB,
+                },
+                BusAccess::Write {
+                    address: 0x0003,
+                    value: 0xCD,
+                },
+                BusAccess::Read {
+                    address: 0x2000,
+                    value: UNIMPLEMENTED_READ_VALUE,
+                },
+            ]
+        );
+
+        bus.clear_access_log();
+        assert!(bus.access_log().is_empty());
     }
 }
