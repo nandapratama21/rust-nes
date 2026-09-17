@@ -19,6 +19,10 @@ impl Mapper {
                 Ok(Self::Mapper000(mapper))
             }
 
+            // `0` above is a literal pattern and matches only mapper ID 0.
+            // `actual` is a pattern binding: it matches any other value and
+            // creates a local variable containing that unmatched mapper ID.
+            // Unlike `actual`, `_` would also match any value but discard it.
             actual => Err(MapperError::UnsupportedMapper { mapper_id: actual }),
         }
     }

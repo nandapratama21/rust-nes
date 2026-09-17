@@ -1,6 +1,8 @@
 use std::fmt;
 
 use crate::bus::CpuBus;
+#[cfg(test)]
+use crate::scheduler::CycleScheduler;
 
 pub const NMI_VECTOR: u16 = 0xFFFA;
 pub const RESET_VECTOR: u16 = 0xFFFC;
@@ -402,7 +404,7 @@ pub struct Cpu {
     y: u8,
     sp: u8,
     pc: u16,
-    status: u8,
+    status: u8, // status register often called P register
 
     // Internal CPU latch: stores an NMI edge that has already been detected.
     nmi_pending: bool,
@@ -544,16 +546,12 @@ impl Cpu {
     }
 
     #[cfg(test)]
-    fn clear_irq_poll_count(
-        &mut self,
-    ) {
+    fn clear_irq_poll_count(&mut self) {
         self.irq_poll_count = 0;
     }
 
     #[cfg(test)]
-    fn irq_poll_count(
-        &self,
-    ) -> usize {
+    fn irq_poll_count(&self) -> usize {
         self.irq_poll_count
     }
 
@@ -563,9 +561,7 @@ impl Cpu {
             self.irq_poll_count += 1;
         }
 
-        if self.irq_line_asserted
-            && !interrupt_disable
-        {
+        if self.irq_line_asserted && !interrupt_disable {
             self.irq_poll_pending = true;
         }
     }
@@ -581,9 +577,7 @@ impl Cpu {
         matches!(opcode, OPCODE_CLI | OPCODE_SEI | OPCODE_PLP)
     }
 
-    fn is_branch_opcode(
-        opcode: u8,
-    ) -> bool {
+    fn is_branch_opcode(opcode: u8) -> bool {
         matches!(
             opcode,
             OPCODE_BCC
@@ -1163,12 +1157,7 @@ impl Cpu {
         self.fetch_byte(bus) as i8
     }
 
-    fn branch_relative(
-        &mut self,
-        bus: &mut CpuBus,
-        condition: bool,
-        offset: i8,
-    ) -> u8 {
+    fn branch_relative(&mut self, bus: &mut CpuBus, condition: bool, offset: i8) -> u8 {
         // Branch condition evaluation and interrupt polling are separate.
         // The branch checks its flag directly to decide whether it is taken;
         // IRQ/NMI polling does not decide the branch outcome. On real 6502
@@ -1196,26 +1185,24 @@ impl Cpu {
         // Target address = address after the operand + signed offset.
         let target = previous_pc.wrapping_add_signed(i16::from(offset));
         let page_crossed = Self::page_crossed(previous_pc, target);
-        let mut cycles =
-            BRANCH_BASE_CYCLES + BRANCH_TAKEN_EXTRA_CYCLES;
+        let mut cpu_cycles = BRANCH_BASE_CYCLES + BRANCH_TAKEN_EXTRA_CYCLES;
 
         if page_crossed {
             // Polling occurs again during the page-crossing cycle
             self.poll_irq();
-            cycles += BRANCH_PAGE_CROSS_EXTRA_CYCLES;
+            cpu_cycles += BRANCH_PAGE_CROSS_EXTRA_CYCLES;
 
             // During the page-crossing cycle, the CPU still uses the old PCH
             // with the target low byte. This provisional address is another
             // dummy read before the final target address is used.
-            let provisional =
-                (previous_pc & 0xFF00) | (target & 0x00FF);
+            let provisional = (previous_pc & 0xFF00) | (target & 0x00FF);
 
             let _ = bus.read(provisional);
         }
 
         self.pc = target;
 
-        cycles
+        cpu_cycles
     }
 
     fn jmp(&mut self, address: u16) {
@@ -1317,6 +1304,10 @@ impl Cpu {
         // borrow is then passed to the next more-significant bit. For a
         // multi-byte subtraction, the borrow output from the lower byte is
         // represented as C = 0 and becomes the borrow input of the next SBC.
+        // The 6502 can reuse the same binary adder as ADC by inverting the
+        // operand: A - value - (1 - C) is equivalent to A + !value + C.
+        // Therefore, SBC is logically ADC with a bitwise-NOT operand, while
+        // the carry flag supplies the inverted borrow input.
         let borrow_in: i16 = if self.get_flag(FLAG_CARRY) { 0 } else { 1 };
 
         let difference = i16::from(accumulator) - i16::from(value) - borrow_in;
@@ -1604,14 +1595,14 @@ impl Cpu {
 
                 self.lda(value);
 
-                let cycles = LDA_INDIRECT_INDEXED_Y_BASE_CYCLES
+                let cpu_cycles = LDA_INDIRECT_INDEXED_Y_BASE_CYCLES
                     + if page_crossed {
                         LDA_INDIRECT_INDEXED_Y_PAGE_CROSS_CYCLES
                     } else {
                         0
                     };
 
-                Ok(cycles)
+                Ok(cpu_cycles)
             }
 
             OPCODE_STA_INDIRECT_INDEXED_Y => {
@@ -1647,14 +1638,14 @@ impl Cpu {
 
                 self.lda(value);
 
-                let cycles = LDA_ABSOLUTE_X_BASE_CYCLES
+                let cpu_cycles = LDA_ABSOLUTE_X_BASE_CYCLES
                     + if page_crossed {
                         LDA_ABSOLUTE_X_PAGE_CROSS_CYCLES
                     } else {
                         0
                     };
 
-                Ok(cycles)
+                Ok(cpu_cycles)
             }
 
             OPCODE_STA_ABSOLUTE_X => {
@@ -1672,14 +1663,14 @@ impl Cpu {
 
                 self.lda(value);
 
-                let cycles = LDA_ABSOLUTE_Y_BASE_CYCLES
+                let cpu_cycles = LDA_ABSOLUTE_Y_BASE_CYCLES
                     + if page_crossed {
                         LDA_ABSOLUTE_Y_PAGE_CROSS_CYCLES
                     } else {
                         0
                     };
 
-                Ok(cycles)
+                Ok(cpu_cycles)
             }
 
             OPCODE_STA_ABSOLUTE_Y => {
@@ -1697,14 +1688,14 @@ impl Cpu {
 
                 self.ldx(value);
 
-                let cycles = LDX_ABSOLUTE_Y_BASE_CYCLES
+                let cpu_cycles = LDX_ABSOLUTE_Y_BASE_CYCLES
                     + if page_crossed {
                         LDX_ABSOLUTE_Y_PAGE_CROSS_CYCLES
                     } else {
                         0
                     };
 
-                Ok(cycles)
+                Ok(cpu_cycles)
             }
 
             OPCODE_LDX_ZERO_PAGE_Y => {
@@ -1750,14 +1741,14 @@ impl Cpu {
 
                 self.ldy(value);
 
-                let cycles = LDY_ABSOLUTE_X_BASE_CYCLES
+                let cpu_cycles = LDY_ABSOLUTE_X_BASE_CYCLES
                     + if page_crossed {
                         LDY_ABSOLUTE_X_PAGE_CROSS_CYCLES
                     } else {
                         0
                     };
 
-                Ok(cycles)
+                Ok(cpu_cycles)
             }
 
             OPCODE_TAX => {
@@ -2601,9 +2592,9 @@ mod tests {
         let sp_before = cpu.sp();
         let status_before = cpu.status();
 
-        let cycles = cpu.step(&mut bus).expect("NOP should be successful");
+        let cpu_cycles = cpu.step(&mut bus).expect("NOP should be successful");
 
-        assert_eq!(cycles, NOP_CYCLES);
+        assert_eq!(cpu_cycles, NOP_CYCLES);
         assert_eq!(cpu.pc(), 0x8001);
 
         assert_eq!(cpu.a(), a_before);
@@ -2663,11 +2654,11 @@ mod tests {
 
         cpu.request_nmi();
 
-        let cycles = cpu
+        let cpu_cycles = cpu
             .step(&mut bus)
             .expect("NMI should be serviced before opcode dispatch");
 
-        assert_eq!(cycles, NMI_CYCLES);
+        assert_eq!(cpu_cycles, NMI_CYCLES);
         assert!(!cpu.nmi_pending());
     }
 
@@ -2680,11 +2671,11 @@ mod tests {
         cpu.set_flag(FLAG_INTERRUPT_DISABLE, true);
         cpu.request_nmi();
 
-        let cycles = cpu
+        let cpu_cycles = cpu
             .step(&mut bus)
             .expect("NMI should not be blocked by the I flag");
 
-        assert_eq!(cycles, NMI_CYCLES);
+        assert_eq!(cpu_cycles, NMI_CYCLES);
         assert!(!cpu.nmi_pending());
         assert!(cpu.get_flag(FLAG_INTERRUPT_DISABLE));
     }
@@ -2706,11 +2697,11 @@ mod tests {
 
         bus.clear_access_log();
 
-        let cycles = cpu
+        let cpu_cycles = cpu
             .step(&mut bus)
             .expect("IRQ should be serviced successfully");
 
-        assert_eq!(cycles, IRQ_CYCLES);
+        assert_eq!(cpu_cycles, IRQ_CYCLES);
         assert_eq!(cpu.pc(), 0x9000);
         assert_eq!(cpu.sp(), 0xFA);
 
@@ -2756,10 +2747,20 @@ mod tests {
         cpu.poll_irq();
         assert!(cpu.irq_poll_pending());
 
+        // A later poll must not cancel an IRQ that was already recognized.
+        cpu.set_flag(FLAG_INTERRUPT_DISABLE, true);
+        cpu.poll_irq();
+        assert!(cpu.irq_poll_pending());
+
+        // Test a fresh CPU for the masked-I case.
+        let mut cpu = Cpu::new();
+        cpu.set_irq_line(true);
         cpu.set_flag(FLAG_INTERRUPT_DISABLE, true);
         cpu.poll_irq();
         assert!(!cpu.irq_poll_pending());
 
+        // Test a fresh CPU for the deasserted-line case.
+        let mut cpu = Cpu::new();
         cpu.set_irq_line(false);
         cpu.set_flag(FLAG_INTERRUPT_DISABLE, false);
         cpu.poll_irq();
@@ -2770,11 +2771,7 @@ mod tests {
     fn cli_delays_irq_acceptance_by_one_instruction() {
         let program = [OPCODE_CLI, OPCODE_NOP, OPCODE_NOP];
 
-        let (mut cpu, mut bus) =
-            build_cpu_with_program_and_irq_vector(
-                &program,
-                0x9000,
-            );
+        let (mut cpu, mut bus) = build_cpu_with_program_and_irq_vector(&program, 0x9000);
 
         assert!(cpu.get_flag(FLAG_INTERRUPT_DISABLE));
         cpu.set_irq_line(true);
@@ -2799,11 +2796,7 @@ mod tests {
     fn sei_can_accept_irq_using_the_old_clear_i_value() {
         let program = [OPCODE_SEI, OPCODE_NOP];
 
-        let (mut cpu, mut bus) =
-            build_cpu_with_program_and_irq_vector(
-                &program,
-                0x9000,
-            );
+        let (mut cpu, mut bus) = build_cpu_with_program_and_irq_vector(&program, 0x9000);
 
         cpu.set_flag(FLAG_INTERRUPT_DISABLE, false);
         cpu.set_irq_line(true);
@@ -2823,11 +2816,7 @@ mod tests {
     fn plp_delays_irq_acceptance_when_it_restores_clear_i() {
         let program = [OPCODE_PLP, OPCODE_NOP];
 
-        let (mut cpu, mut bus) =
-            build_cpu_with_program_and_irq_vector(
-                &program,
-                0x9000,
-            );
+        let (mut cpu, mut bus) = build_cpu_with_program_and_irq_vector(&program, 0x9000);
 
         cpu.stack_push(&mut bus, FLAG_UNUSED);
         cpu.set_irq_line(true);
@@ -2849,11 +2838,7 @@ mod tests {
     fn rti_uses_restored_i_for_irq_polling_immediately() {
         let program = [OPCODE_RTI, OPCODE_NOP];
 
-        let (mut cpu, mut bus) =
-            build_cpu_with_program_and_irq_vector(
-                &program,
-                0x9000,
-            );
+        let (mut cpu, mut bus) = build_cpu_with_program_and_irq_vector(&program, 0x9000);
 
         // Arrange the stack as if RTI were returning from an interrupt.
         cpu.stack_push_u16(&mut bus, 0x8001);
@@ -2895,9 +2880,9 @@ mod tests {
 
         // The next step services the interrupt,
         // rather than executing LDA #$22.
-        let cycles = cpu.step(&mut bus).expect("NMI should succeed");
+        let cpu_cycles = cpu.step(&mut bus).expect("NMI should succeed");
 
-        assert_eq!(cycles, NMI_CYCLES);
+        assert_eq!(cpu_cycles, NMI_CYCLES);
         assert_eq!(cpu.pc(), 0x9000);
 
         // LDA #$22 has not executed yet.
@@ -2951,11 +2936,11 @@ mod tests {
 
         assert_eq!(cpu.pc(), 0x8000);
 
-        let cycles = cpu
+        let cpu_cycles = cpu
             .step(&mut bus)
             .expect("LDA immediate should be successful");
 
-        assert_eq!(cycles, LDA_IMMEDIATE_CYCLES);
+        assert_eq!(cpu_cycles, LDA_IMMEDIATE_CYCLES);
 
         assert_eq!(cpu.pc(), 0x8002);
 
@@ -2987,11 +2972,11 @@ mod tests {
 
         assert_eq!(cpu.pc(), 0x8000);
 
-        let cycles = cpu
+        let cpu_cycles = cpu
             .step(&mut bus)
             .expect("LDA immediate should be successful");
 
-        assert_eq!(cycles, LDA_IMMEDIATE_CYCLES);
+        assert_eq!(cpu_cycles, LDA_IMMEDIATE_CYCLES);
 
         assert_eq!(cpu.pc(), 0x8002);
 
@@ -3033,11 +3018,11 @@ mod tests {
 
         assert_eq!(cpu.pc(), 0x8000);
 
-        let cycles = cpu
+        let cpu_cycles = cpu
             .step(&mut bus)
             .expect("LDA immediate should be successful");
 
-        assert_eq!(cycles, LDA_IMMEDIATE_CYCLES);
+        assert_eq!(cpu_cycles, LDA_IMMEDIATE_CYCLES);
 
         assert_eq!(cpu.pc(), 0x8002);
 
@@ -3183,11 +3168,11 @@ mod tests {
 
         bus.write(0x0010, 0x42);
 
-        let cycles = cpu
+        let cpu_cycles = cpu
             .step(&mut bus)
             .expect("LDA zero page should be successful");
 
-        assert_eq!(cycles, LDA_ZERO_PAGE_CYCLES);
+        assert_eq!(cpu_cycles, LDA_ZERO_PAGE_CYCLES);
 
         assert_eq!(cpu.a(), 0x42);
         assert_eq!(cpu.pc(), 0x8002);
@@ -4345,11 +4330,11 @@ mod tests {
 
         bus.write(0x0200, 0x42);
 
-        let cycles = cpu
+        let cpu_cycles = cpu
             .step(&mut bus)
             .expect("LDA absolute should be successful");
 
-        assert_eq!(cycles, LDA_ABSOLUTE_CYCLES);
+        assert_eq!(cpu_cycles, LDA_ABSOLUTE_CYCLES);
 
         assert_eq!(cpu.a(), 0x42);
         assert_eq!(cpu.pc(), 0x8003);
@@ -4599,11 +4584,11 @@ mod tests {
 
         let (mut cpu, mut bus) = build_cpu_with_program(&program);
 
-        let cycles = cpu
+        let cpu_cycles = cpu
             .step(&mut bus)
             .expect("LDX immediate should be successful");
 
-        assert_eq!(cycles, LDX_IMMEDIATE_CYCLES);
+        assert_eq!(cpu_cycles, LDX_IMMEDIATE_CYCLES);
 
         assert_eq!(cpu.x(), 0x42);
         assert_eq!(cpu.pc(), 0x8002);
@@ -4644,11 +4629,11 @@ mod tests {
 
         let (mut cpu, mut bus) = build_cpu_with_program(&program);
 
-        let cycles = cpu
+        let cpu_cycles = cpu
             .step(&mut bus)
             .expect("LDY immediate should be successful");
 
-        assert_eq!(cycles, LDY_IMMEDIATE_CYCLES);
+        assert_eq!(cpu_cycles, LDY_IMMEDIATE_CYCLES);
 
         assert_eq!(cpu.y(), 0x42);
         assert_eq!(cpu.pc(), 0x8002);
@@ -4944,17 +4929,17 @@ mod tests {
 
         let (mut cpu, mut bus) = build_cpu_with_program(&program);
 
-        let mut total_cycles = 0u32;
+        let mut total_cpu_cycles = 0u32;
 
         for _ in 0..7 {
-            let cycles = cpu
+            let cpu_cycles = cpu
                 .step(&mut bus)
                 .expect("instruction should be successful");
 
-            total_cycles += u32::from(cycles);
+            total_cpu_cycles += u32::from(cpu_cycles);
         }
 
-        assert_eq!(total_cycles, 14);
+        assert_eq!(total_cpu_cycles, 14);
         assert_eq!(cpu.pc(), 0x800A);
     }
 
@@ -5453,9 +5438,9 @@ mod tests {
 
         cpu.pc = 0x8123;
 
-        let cycles = cpu.branch_relative(&mut bus, false, -5);
+        let cpu_cycles = cpu.branch_relative(&mut bus, false, -5);
 
-        assert_eq!(cycles, BRANCH_BASE_CYCLES);
+        assert_eq!(cpu_cycles, BRANCH_BASE_CYCLES);
 
         assert_eq!(cpu.pc(), 0x8123);
     }
@@ -5466,11 +5451,11 @@ mod tests {
 
         cpu.pc = 0x8002;
 
-        let cycles = cpu.branch_relative(&mut bus, true, 5);
+        let cpu_cycles = cpu.branch_relative(&mut bus, true, 5);
 
         assert_eq!(cpu.pc(), 0x8007);
 
-        assert_eq!(cycles, BRANCH_BASE_CYCLES + BRANCH_TAKEN_EXTRA_CYCLES);
+        assert_eq!(cpu_cycles, BRANCH_BASE_CYCLES + BRANCH_TAKEN_EXTRA_CYCLES);
     }
 
     #[test]
@@ -5479,11 +5464,11 @@ mod tests {
 
         cpu.pc = 0x8007;
 
-        let cycles = cpu.branch_relative(&mut bus, true, -5);
+        let cpu_cycles = cpu.branch_relative(&mut bus, true, -5);
 
         assert_eq!(cpu.pc(), 0x8002);
 
-        assert_eq!(cycles, BRANCH_BASE_CYCLES + BRANCH_TAKEN_EXTRA_CYCLES);
+        assert_eq!(cpu_cycles, BRANCH_BASE_CYCLES + BRANCH_TAKEN_EXTRA_CYCLES);
     }
 
     #[test]
@@ -5492,12 +5477,12 @@ mod tests {
 
         cpu.pc = 0x80FF;
 
-        let cycles = cpu.branch_relative(&mut bus, true, 1);
+        let cpu_cycles = cpu.branch_relative(&mut bus, true, 1);
 
         assert_eq!(cpu.pc(), 0x8100);
 
         assert_eq!(
-            cycles,
+            cpu_cycles,
             BRANCH_BASE_CYCLES + BRANCH_TAKEN_EXTRA_CYCLES + BRANCH_PAGE_CROSS_EXTRA_CYCLES
         );
     }
@@ -5511,7 +5496,10 @@ mod tests {
         cpu.set_flag(FLAG_ZERO, false);
         bus.clear_access_log();
 
-        assert_eq!(cpu.step(&mut bus), Ok(BRANCH_BASE_CYCLES + BRANCH_TAKEN_EXTRA_CYCLES));
+        assert_eq!(
+            cpu.step(&mut bus),
+            Ok(BRANCH_BASE_CYCLES + BRANCH_TAKEN_EXTRA_CYCLES)
+        );
 
         assert_eq!(
             bus.access_log(),
@@ -5548,11 +5536,7 @@ mod tests {
 
         assert_eq!(
             cpu.step(&mut bus),
-            Ok(
-                BRANCH_BASE_CYCLES
-                    + BRANCH_TAKEN_EXTRA_CYCLES
-                    + BRANCH_PAGE_CROSS_EXTRA_CYCLES,
-            ),
+            Ok(BRANCH_BASE_CYCLES + BRANCH_TAKEN_EXTRA_CYCLES + BRANCH_PAGE_CROSS_EXTRA_CYCLES,),
         );
 
         assert_eq!(
@@ -5590,11 +5574,9 @@ mod tests {
         cpu.set_flag(FLAG_ZERO, true);
         cpu.clear_irq_poll_count();
 
-        let cycles = cpu
-            .step(&mut bus)
-            .expect("BNE should succeed");
+        let cpu_cycles = cpu.step(&mut bus).expect("BNE should succeed");
 
-        assert_eq!(cycles, BRANCH_BASE_CYCLES);
+        assert_eq!(cpu_cycles, BRANCH_BASE_CYCLES);
         assert_eq!(cpu.pc(), 0x8002);
         assert_eq!(cpu.irq_poll_count(), 1);
     }
@@ -5609,9 +5591,9 @@ mod tests {
 
         let status_before = cpu.status();
 
-        let cycles = cpu.step(&mut bus).expect("BNE should be successful");
+        let cpu_cycles = cpu.step(&mut bus).expect("BNE should be successful");
 
-        assert_eq!(cycles, BRANCH_BASE_CYCLES);
+        assert_eq!(cpu_cycles, BRANCH_BASE_CYCLES);
 
         assert_eq!(cpu.pc(), 0x8002);
         assert_eq!(cpu.status(), status_before);
@@ -5625,9 +5607,9 @@ mod tests {
 
         cpu.set_flag(FLAG_ZERO, false);
 
-        let cycles = cpu.step(&mut bus).expect("BNE should be successful");
+        let cpu_cycles = cpu.step(&mut bus).expect("BNE should be successful");
 
-        assert_eq!(cycles, BRANCH_BASE_CYCLES + BRANCH_TAKEN_EXTRA_CYCLES);
+        assert_eq!(cpu_cycles, BRANCH_BASE_CYCLES + BRANCH_TAKEN_EXTRA_CYCLES);
 
         assert_eq!(cpu.pc(), 0x8004);
     }
@@ -5643,9 +5625,9 @@ mod tests {
         cpu.pc = 0x8005;
         cpu.set_flag(FLAG_ZERO, false);
 
-        let cycles = cpu.step(&mut bus).expect("BNE should be successful");
+        let cpu_cycles = cpu.step(&mut bus).expect("BNE should be successful");
 
-        assert_eq!(cycles, BRANCH_BASE_CYCLES + BRANCH_TAKEN_EXTRA_CYCLES);
+        assert_eq!(cpu_cycles, BRANCH_BASE_CYCLES + BRANCH_TAKEN_EXTRA_CYCLES);
 
         assert_eq!(cpu.pc(), 0x8002);
         assert!(!cpu.get_flag(FLAG_ZERO));
@@ -5663,12 +5645,12 @@ mod tests {
         cpu.pc = 0x80FE;
         cpu.set_flag(FLAG_ZERO, false);
 
-        let cycles = cpu.step(&mut bus).expect("BNE should be successful");
+        let cpu_cycles = cpu.step(&mut bus).expect("BNE should be successful");
 
         assert_eq!(cpu.pc(), 0x80FE);
 
         assert_eq!(
-            cycles,
+            cpu_cycles,
             BRANCH_BASE_CYCLES + BRANCH_TAKEN_EXTRA_CYCLES + BRANCH_PAGE_CROSS_EXTRA_CYCLES
         );
     }
@@ -5681,9 +5663,9 @@ mod tests {
 
         cpu.set_flag(FLAG_ZERO, true);
 
-        let cycles = cpu.step(&mut bus).expect("BEQ should be successful");
+        let cpu_cycles = cpu.step(&mut bus).expect("BEQ should be successful");
 
-        assert_eq!(cycles, BRANCH_BASE_CYCLES + BRANCH_TAKEN_EXTRA_CYCLES);
+        assert_eq!(cpu_cycles, BRANCH_BASE_CYCLES + BRANCH_TAKEN_EXTRA_CYCLES);
 
         assert_eq!(cpu.pc(), 0x8004);
     }
@@ -5698,9 +5680,9 @@ mod tests {
 
         let status_before = cpu.status();
 
-        let cycles = cpu.step(&mut bus).expect("BEQ should be successful");
+        let cpu_cycles = cpu.step(&mut bus).expect("BEQ should be successful");
 
-        assert_eq!(cycles, BRANCH_BASE_CYCLES);
+        assert_eq!(cpu_cycles, BRANCH_BASE_CYCLES);
 
         assert_eq!(cpu.pc(), 0x8002);
         assert_eq!(cpu.status(), status_before);
@@ -5718,12 +5700,12 @@ mod tests {
         cpu.pc = 0x80FE;
         cpu.set_flag(FLAG_ZERO, true);
 
-        let cycles = cpu.step(&mut bus).expect("BEQ should be successful");
+        let cpu_cycles = cpu.step(&mut bus).expect("BEQ should be successful");
 
         assert_eq!(cpu.pc(), 0x80FE);
 
         assert_eq!(
-            cycles,
+            cpu_cycles,
             BRANCH_BASE_CYCLES + BRANCH_TAKEN_EXTRA_CYCLES + BRANCH_PAGE_CROSS_EXTRA_CYCLES
         );
     }
@@ -6069,17 +6051,17 @@ mod tests {
 
         let (mut cpu, mut bus) = build_cpu_with_program(&program);
 
-        let mut total_cycles = 0u32;
+        let mut total_cpu_cycles = 0u32;
 
         for _ in 0..16 {
-            let cycles = cpu
+            let cpu_cycles = cpu
                 .step(&mut bus)
                 .expect("loop instruction should be successful");
 
-            total_cycles += u32::from(cycles);
+            total_cpu_cycles += u32::from(cpu_cycles);
         }
 
-        assert_eq!(total_cycles, 36);
+        assert_eq!(total_cpu_cycles, 36);
         assert_eq!(cpu.x(), 0x05);
         assert_eq!(cpu.pc(), 0x8007);
     }
@@ -6193,11 +6175,11 @@ mod tests {
 
         let (mut cpu, mut bus) = build_cpu_with_program(&program);
 
-        let cycles = cpu
+        let cpu_cycles = cpu
             .step(&mut bus)
             .expect("JMP absolute should be successful");
 
-        assert_eq!(cycles, JMP_ABSOLUTE_CYCLES);
+        assert_eq!(cpu_cycles, JMP_ABSOLUTE_CYCLES);
 
         assert_eq!(cpu.pc(), 0x8005);
     }
@@ -6208,13 +6190,13 @@ mod tests {
 
         let (mut cpu, mut bus) = build_cpu_with_program(&program);
 
-        let cycles = cpu
+        let cpu_cycles = cpu
             .step(&mut bus)
             .expect("JMP absolute should be successful");
 
         assert_eq!(cpu.pc(), 0x8100);
 
-        assert_eq!(cycles, JMP_ABSOLUTE_CYCLES);
+        assert_eq!(cpu_cycles, JMP_ABSOLUTE_CYCLES);
     }
 
     #[test]
@@ -6372,16 +6354,16 @@ mod tests {
 
         let (mut cpu, mut bus) = build_cpu_with_program(&program);
 
-        let mut total_cycles = 0u32;
+        let mut total_cpu_cycles = 0u32;
 
         for _ in 0..4 {
-            total_cycles += u32::from(
+            total_cpu_cycles += u32::from(
                 cpu.step(&mut bus)
                     .expect("instruction should be successful"),
             );
         }
 
-        assert_eq!(total_cycles, 9);
+        assert_eq!(total_cpu_cycles, 9);
         assert_eq!(cpu.a(), 0x22);
         assert_eq!(cpu.pc(), 0x800D);
     }
@@ -6407,16 +6389,16 @@ mod tests {
 
         let (mut cpu, mut bus) = build_cpu_with_program(&program);
 
-        let mut total_cycles = 0u32;
+        let mut total_cpu_cycles = 0u32;
 
         for _ in 0..5 {
-            total_cycles += u32::from(
+            total_cpu_cycles += u32::from(
                 cpu.step(&mut bus)
                     .expect("instruction should be successful"),
             );
         }
 
-        assert_eq!(total_cycles, 11);
+        assert_eq!(total_cpu_cycles, 11);
         assert_eq!(cpu.a(), 0x11);
         assert_eq!(cpu.pc(), 0x800D);
     }
@@ -6457,9 +6439,9 @@ mod tests {
         let (mut cpu, mut bus) = build_cpu_with_program(&program);
         bus.clear_access_log();
 
-        let cycles = cpu.step(&mut bus).expect("JSR should be successful");
+        let cpu_cycles = cpu.step(&mut bus).expect("JSR should be successful");
 
-        assert_eq!(cycles, JSR_ABSOLUTE_CYCLES);
+        assert_eq!(cpu_cycles, JSR_ABSOLUTE_CYCLES);
         assert_eq!(cpu.pc(), 0xC000);
         assert_eq!(cpu.sp(), 0xFB);
 
@@ -6499,9 +6481,9 @@ mod tests {
         cpu.stack_push_u16(&mut bus, 0x8123);
         bus.clear_access_log();
 
-        let cycles = cpu.step(&mut bus).expect("RTS should be successful");
+        let cpu_cycles = cpu.step(&mut bus).expect("RTS should be successful");
 
-        assert_eq!(cycles, RTS_CYCLES);
+        assert_eq!(cpu_cycles, RTS_CYCLES);
         assert_eq!(cpu.pc(), 0x8124);
         assert_eq!(cpu.sp(), RESET_STACK_POINTER);
 
@@ -6559,16 +6541,16 @@ mod tests {
 
         let (mut cpu, mut bus) = build_cpu_with_program(&program);
 
-        let mut total_cycles = 0u32;
+        let mut total_cpu_cycles = 0u32;
 
         for _ in 0..3 {
-            total_cycles += u32::from(
+            total_cpu_cycles += u32::from(
                 cpu.step(&mut bus)
                     .expect("instruction should be successful"),
             );
         }
 
-        assert_eq!(total_cycles, 14);
+        assert_eq!(total_cpu_cycles, 14);
         assert_eq!(cpu.a(), 0x42);
         assert_eq!(cpu.pc(), 0x8003);
         assert_eq!(cpu.sp(), 0xFD);
@@ -6805,7 +6787,7 @@ mod tests {
         let program = [
             // $8000: BRK
             OPCODE_BRK, // $8001: BRK signature byte.
-            0xAB, // $8002: instruction after BRK.
+            0xAB,       // $8002: instruction after BRK.
             OPCODE_NOP,
         ];
 
@@ -6823,10 +6805,10 @@ mod tests {
         bus.clear_write_log();
         bus.clear_access_log();
 
-        let cycles = cpu.step(&mut bus).expect("BRK should execute successfully");
+        let cpu_cycles = cpu.step(&mut bus).expect("BRK should execute successfully");
 
-        assert_eq!(cycles, BRK_CYCLES);
-        assert_eq!(cycles, 7);
+        assert_eq!(cpu_cycles, BRK_CYCLES);
+        assert_eq!(cpu_cycles, 7);
 
         assert_eq!(cpu.pc(), 0x9000);
 
@@ -6903,10 +6885,10 @@ mod tests {
         bus.clear_write_log();
         bus.clear_access_log();
 
-        let cycles = cpu.step(&mut bus).expect("RTI should execute successfully");
+        let cpu_cycles = cpu.step(&mut bus).expect("RTI should execute successfully");
 
-        assert_eq!(cycles, RTI_CYCLES);
-        assert_eq!(cycles, 6);
+        assert_eq!(cpu_cycles, RTI_CYCLES);
+        assert_eq!(cpu_cycles, 6);
 
         assert_eq!(cpu.pc(), 0x3456);
         assert_eq!(cpu.sp(), 0xFD);
@@ -7179,16 +7161,16 @@ mod tests {
 
         let (mut cpu, mut bus) = build_cpu_with_program(&program);
 
-        let mut total_cycles = 0u32;
+        let mut total_cpu_cycles = 0u32;
 
         for _ in 0..4 {
-            total_cycles += u32::from(
+            total_cpu_cycles += u32::from(
                 cpu.step(&mut bus)
                     .expect("Instructions should be successful"),
             );
         }
 
-        assert_eq!(total_cycles, 11);
+        assert_eq!(total_cpu_cycles, 11);
         assert_eq!(cpu.a(), 0x42);
         assert_eq!(cpu.pc(), 0x8006);
         assert_eq!(cpu.sp(), 0xFD);
@@ -7605,16 +7587,16 @@ mod tests {
 
         let (mut cpu, mut bus) = build_cpu_with_program(&program);
 
-        let mut total_cycles = 0u32;
+        let mut total_cpu_cycles = 0u32;
 
         for _ in 0..4 {
-            total_cycles += u32::from(
+            total_cpu_cycles += u32::from(
                 cpu.step(&mut bus)
                     .expect("instruction should be successful"),
             );
         }
 
-        assert_eq!(total_cycles, 8);
+        assert_eq!(total_cpu_cycles, 8);
         assert_eq!(cpu.pc(), 0x8006);
         assert_eq!(cpu.sp(), 0x80);
         assert_eq!(cpu.x(), 0x80);
@@ -8466,5 +8448,625 @@ mod tests {
         assert_eq!(cpu.a(), 0x22);
     }
 
-    
+    #[test]
+    fn scheduler_can_advance_cpu_cycles_and_calculate_ppu_cycles() {
+        let program = [
+            // LDA #$42 → 2 cycle
+            OPCODE_LDA_IMMEDIATE,
+            0x42,
+            // NOP → 2 cycle
+            OPCODE_NOP,
+            // NOP → 2 cycle
+            OPCODE_NOP,
+        ];
+
+        let (mut cpu, mut bus) = build_cpu_with_program(&program);
+
+        let mut scheduler = CycleScheduler::new();
+
+        for _ in 0..3 {
+            let cpu_cycles = cpu
+                .step(&mut bus)
+                .expect("instruction should be successful");
+
+            scheduler.advance_cpu_cycles(&mut cpu, &mut bus, cpu_cycles);
+        }
+
+        assert_eq!(scheduler.total_cpu_cycles(), 6);
+
+        assert_eq!(scheduler.total_ppu_cycles(), 18);
+
+        assert_eq!(cpu.a(), 0x42);
+        assert_eq!(cpu.pc(), 0x8004);
+    }
+
+    #[test]
+    fn nmi_from_ppu_only_can_interrupt_cpu_after_one_instruction() {
+        let program = [
+            // LDA #$42 → 2 cycle
+            OPCODE_LDA_IMMEDIATE,
+            0x42,
+            // LDA #$43 → 2 cycle
+            OPCODE_LDA_IMMEDIATE,
+            0x43,
+            // NOP → 2 cycle
+            OPCODE_NOP,
+        ];
+
+        let (mut cpu, mut bus) = build_cpu_with_program_and_nmi_vector(&program, 0x9000);
+
+        let mut scheduler = CycleScheduler::new();
+
+        // Set PPU to 241,0
+        for _ in 0..u64::from(crate::ppu::NTSC_DOTS_PER_SCANLINE) * 241 {
+            bus.tick_ppu();
+        }
+
+        // Enable NMI in PPU control register.
+        bus.write(0x2000, crate::ppu::CTRL_NMI_ENABLE);
+
+        assert!(!bus.take_ppu_nmi_edge_pending());
+
+        assert!(!bus.ppu().vblank_flag());
+
+        let cpu_cycles = cpu.step(&mut bus).expect("LDA should be successful");
+
+        scheduler.advance_cpu_cycles(&mut cpu, &mut bus, cpu_cycles);
+
+        // Still not in interrupt state, because NMI is only triggered after the next instruction.
+        assert_eq!(cpu.a(), 0x42);
+        assert_eq!(cpu.pc(), 0x8002);
+
+        // PPU position is now 241,6
+        assert_eq!(bus.ppu().scanline(), 241);
+        assert_eq!(bus.ppu().dot(), 6);
+
+        assert!(bus.ppu().vblank_flag());
+
+        // The NMI edge occurred during the previous instruction.
+        // The CPU has latched the request, but has not serviced it yet.
+        assert!(cpu.nmi_pending());
+
+        // At the next instruction boundary, the CPU services NMI
+        // before fetching the next opcode.
+        let cpu_cycles = cpu.step(&mut bus).expect("NMI should be successful");
+
+        scheduler.advance_cpu_cycles(&mut cpu, &mut bus, cpu_cycles);
+
+        assert_eq!(scheduler.total_cpu_cycles(), 9);
+        assert_eq!(scheduler.total_ppu_cycles(), 27);
+
+        assert_eq!(cpu.pc(), 0x9000);
+        assert_eq!(cpu.a(), 0x42);
+        assert_eq!(cpu_cycles, NMI_CYCLES); // NMI takes 7 cycles to process.
+
+        // NMI is now cleared after being serviced, but NMI line is still asserted in PPU.
+        assert!(!cpu.nmi_pending());
+        assert!(bus.ppu().nmi_line_asserted());
+    }
+
+    #[test]
+    fn sta_can_write_ppuctrl() {
+        let program = [OPCODE_LDA_IMMEDIATE, 0x80, OPCODE_STA_ABSOLUTE, 0x00, 0x20];
+
+        let (mut cpu, mut bus) = build_cpu_with_program(&program);
+
+        let cycles = cpu.step(&mut bus).expect("LDA should be successful");
+        assert_eq!(cycles, LDA_IMMEDIATE_CYCLES);
+        assert_eq!(cpu.a(), 0x80);
+
+        let cycles = cpu.step(&mut bus).expect("STA should be successful");
+        assert_eq!(cycles, STA_ABSOLUTE_CYCLES);
+
+        // Must be checked by ctrl itself, not by bus.read, because PPUCTRL is write-only
+        assert_eq!(bus.ppu().ctrl(), 0x80);
+        assert!(bus.ppu().nmi_enabled());
+    }
+
+    #[test]
+    fn cpu_can_write_oamaddr_and_oamdata() {
+        let program = [
+            // LDA #$50; STA $2003: select OAM address $50.
+            OPCODE_LDA_IMMEDIATE,
+            0x50,
+            OPCODE_STA_ABSOLUTE,
+            0x03,
+            0x20,
+
+            // LDA #$34; STA $2004: write OAM[$50].
+            OPCODE_LDA_IMMEDIATE,
+            0x34,
+            OPCODE_STA_ABSOLUTE,
+            0x04,
+            0x20,
+        ];
+
+        let (mut cpu, mut bus) = build_cpu_with_program(&program);
+
+        for _ in 0..4 {
+            cpu.step(&mut bus)
+                .expect("CPU OAM write access should succeed");
+        }
+
+        assert_eq!(bus.ppu().oam_byte(0x50), 0x34);
+        assert_eq!(bus.ppu().oam_addr(), 0x51);
+    }
+
+    #[test]
+    fn cpu_can_read_oamdata_without_incrementing_oamaddr() {
+        let program = [
+            // Select OAM address $50 and write OAM[$50] = $34.
+            OPCODE_LDA_IMMEDIATE,
+            0x50,
+            OPCODE_STA_ABSOLUTE,
+            0x03,
+            0x20,
+            OPCODE_LDA_IMMEDIATE,
+            0x34,
+            OPCODE_STA_ABSOLUTE,
+            0x04,
+            0x20,
+
+            // Select $50 again, then read OAMDATA.
+            OPCODE_LDA_IMMEDIATE,
+            0x50,
+            OPCODE_STA_ABSOLUTE,
+            0x03,
+            0x20,
+            OPCODE_LDA_ABSOLUTE,
+            0x04,
+            0x20,
+        ];
+
+        let (mut cpu, mut bus) = build_cpu_with_program(&program);
+
+        for _ in 0..7 {
+            cpu.step(&mut bus)
+                .expect("CPU OAM read access should succeed");
+        }
+
+        assert_eq!(cpu.a(), 0x34);
+        assert_eq!(bus.ppu().oam_addr(), 0x50);
+    }
+
+    #[test]
+    fn cpu_sta_4014_creates_dma_request_consumed_by_scheduler() {
+        let program = [
+            // LDA #$40; STA $2003: set the initial OAM address.
+            OPCODE_LDA_IMMEDIATE,
+            0x40,
+            OPCODE_STA_ABSOLUTE,
+            0x03,
+            0x20,
+
+            // LDA #$02; STA $4014: request DMA from CPU page $02.
+            OPCODE_LDA_IMMEDIATE,
+            0x02,
+            OPCODE_STA_ABSOLUTE,
+            0x14,
+            0x40,
+        ];
+
+        let (mut cpu, mut bus) = build_cpu_with_program(&program);
+        let mut scheduler = CycleScheduler::new();
+
+        bus.write(0x0200, 0x11);
+        bus.write(0x0201, 0x22);
+        bus.write(0x0202, 0x20);
+        bus.write(0x0203, 0x44);
+
+        for _ in 0..4 {
+            cpu.step(&mut bus)
+                .expect("CPU DMA setup instructions should succeed");
+        }
+
+        let dma_cpu_cycles = scheduler
+            .run_pending_oam_dma(
+                &mut cpu,
+                &mut bus,
+            )
+            .expect("STA $4014 should create an OAM DMA request");
+
+        assert!(
+            dma_cpu_cycles == 513
+                || dma_cpu_cycles == 514
+        );
+
+        assert_eq!(bus.ppu().oam_byte(0x40), 0x11);
+        assert_eq!(bus.ppu().oam_byte(0x41), 0x22);
+        assert_eq!(bus.ppu().oam_byte(0x42), 0x20);
+        assert_eq!(bus.ppu().oam_byte(0x43), 0x44);
+        assert_eq!(bus.ppu().oam_addr(), 0x40);
+    }
+
+    #[test]
+    fn cpu_can_read_vblank_in_ppustatus() {
+        let program = [OPCODE_LDA_ABSOLUTE, 0x02, 0x20];
+
+        let (mut cpu, mut bus) = build_cpu_with_program(&program);
+
+        // Set PPU to 241,2
+        let ticks = u64::from(crate::ppu::NTSC_DOTS_PER_SCANLINE) * 241 + 2;
+
+        for _ in 0..ticks {
+            bus.tick_ppu();
+        }
+
+        assert!(bus.ppu().vblank_flag());
+        let cycles = cpu.step(&mut bus).expect("LDA should be successful");
+        assert_eq!(cycles, LDA_ABSOLUTE_CYCLES);
+
+        // The vblank flag is disabled because read side effect from PPU status register.
+        assert!(!bus.ppu().vblank_flag());
+        assert!(cpu.a() & 0x80 != 0);
+    }
+
+    #[test]
+    fn sta_ppuctrl_enable_in_vblank_can_trigger_ppu_edge() {
+        let program = [OPCODE_LDA_IMMEDIATE, 0x80, OPCODE_STA_ABSOLUTE, 0x00, 0x20];
+
+        let (mut cpu, mut bus) = build_cpu_with_program(&program);
+
+        // Set PPU to 241,2
+        let ticks = u64::from(crate::ppu::NTSC_DOTS_PER_SCANLINE) * 241 + 2;
+
+        for _ in 0..ticks {
+            bus.tick_ppu();
+        }
+
+        assert!(bus.ppu().vblank_flag());
+        assert!(!bus.take_ppu_nmi_edge_pending());
+
+        let cycles = cpu.step(&mut bus).expect("LDA should be successful");
+        assert_eq!(cycles, LDA_IMMEDIATE_CYCLES);
+        assert_eq!(cpu.a(), 0x80);
+
+        let cycles = cpu.step(&mut bus).expect("STA should be successful");
+        assert_eq!(cycles, STA_ABSOLUTE_CYCLES);
+
+        assert!(bus.take_ppu_nmi_edge_pending());
+    }
+
+    #[test]
+    fn sta_absolute_can_write_ppumask() {
+        let program = [OPCODE_LDA_IMMEDIATE, 0x18, OPCODE_STA_ABSOLUTE, 0x01, 0x20];
+
+        let (mut cpu, mut bus) = build_cpu_with_program(&program);
+
+        cpu.step(&mut bus).expect("LDA should be successful");
+
+        cpu.step(&mut bus).expect("STA $2001 should be successful");
+
+        assert_eq!(bus.ppu().mask(), 0x18);
+
+        assert!(bus.ppu().rendering_enabled());
+    }
+
+    #[test]
+    fn sta_2000_changes_t_nametable_bits() {
+        let program = [
+            // LDA #$03
+            OPCODE_LDA_IMMEDIATE,
+            0x03,
+
+            // STA $2000
+            OPCODE_STA_ABSOLUTE,
+            0x00,
+            0x20,
+        ];
+
+        let (mut cpu, mut bus) =
+            build_cpu_with_program(
+                &program,
+            );
+
+        cpu.step(&mut bus)
+            .expect(
+                "LDA should be successful",
+            );
+
+        cpu.step(&mut bus)
+            .expect(
+                "STA $2000 should be successful",
+            );
+
+        assert_eq!(
+            bus.ppu()
+                .temporary_nametable(),
+            3
+        );
+
+       assert_eq!(
+            bus.ppu()
+                .temporary_nametable(),
+            3
+        );
+    }
+
+    #[test]
+    fn lda_ppudata_uses_delayed_read_buffer_and_increments_v() {
+        let program = [
+            OPCODE_LDA_IMMEDIATE, 0x20,
+            OPCODE_STA_ABSOLUTE, 0x06, 0x20,
+            OPCODE_LDA_IMMEDIATE, 0x00,
+            OPCODE_STA_ABSOLUTE, 0x06, 0x20,
+            OPCODE_LDA_ABSOLUTE, 0x07, 0x20,
+            OPCODE_LDA_ABSOLUTE, 0x07, 0x20,
+        ];
+
+        let (mut cpu, mut bus) = build_cpu_with_program(&program);
+        bus.ppu_memory_write(0x2000, 0x42);
+
+        for _ in 0..5 {
+            cpu.step(&mut bus)
+                .expect("PPUDATA read setup should be successful");
+        }
+
+        assert_eq!(cpu.a(), 0);
+        assert_eq!(bus.ppu().data_read_buffer(), 0x42);
+        assert_eq!(bus.ppu().current_vram_address(), 0x2001);
+
+        cpu.step(&mut bus)
+            .expect("Second PPUDATA read should be successful");
+
+        assert_eq!(cpu.a(), 0x42);
+        assert_eq!(bus.ppu().current_vram_address(), 0x2002);
+    }
+
+    #[test]
+    fn lda_ppudata_palette_read_is_direct_and_refreshes_shadow_buffer() {
+        let program = [
+            OPCODE_LDA_IMMEDIATE, 0x3F,
+            OPCODE_STA_ABSOLUTE, 0x06, 0x20,
+            OPCODE_LDA_IMMEDIATE, 0x00,
+            OPCODE_STA_ABSOLUTE, 0x06, 0x20,
+            OPCODE_LDA_ABSOLUTE, 0x07, 0x20,
+            OPCODE_LDA_IMMEDIATE, 0x20,
+            OPCODE_STA_ABSOLUTE, 0x06, 0x20,
+            OPCODE_LDA_IMMEDIATE, 0x00,
+            OPCODE_STA_ABSOLUTE, 0x06, 0x20,
+            OPCODE_LDA_ABSOLUTE, 0x07, 0x20,
+        ];
+
+        let (mut cpu, mut bus) = build_cpu_with_program(&program);
+        bus.ppu_memory_write(0x3F00, 0x09);
+        bus.ppu_memory_write(0x2F00, 0x77);
+
+        for _ in 0..5 {
+            cpu.step(&mut bus)
+                .expect("Palette PPUDATA setup should be successful");
+        }
+
+        assert_eq!(cpu.a(), 0x09);
+        assert_eq!(bus.ppu().data_read_buffer(), 0x77);
+        assert_eq!(bus.ppu().current_vram_address(), 0x3F01);
+
+        for _ in 0..5 {
+            cpu.step(&mut bus)
+                .expect("Shadow PPUDATA setup should be successful");
+        }
+
+        cpu.step(&mut bus)
+            .expect("Normal PPUDATA read should be successful");
+
+        assert_eq!(cpu.a(), 0x77);
+    }
+
+    #[test]
+    fn sta_ppudata_writes_memory_and_increments_v() {
+        let program = [
+            OPCODE_LDA_IMMEDIATE, 0x20,
+            OPCODE_STA_ABSOLUTE, 0x06, 0x20,
+            OPCODE_LDA_IMMEDIATE, 0x00,
+            OPCODE_STA_ABSOLUTE, 0x06, 0x20,
+            OPCODE_LDA_IMMEDIATE, 0xAA,
+            OPCODE_STA_ABSOLUTE, 0x07, 0x20,
+        ];
+
+        let (mut cpu, mut bus) = build_cpu_with_program(&program);
+
+        for _ in 0..6 {
+            cpu.step(&mut bus)
+                .expect("PPUDATA write should be successful");
+        }
+
+        assert_eq!(bus.ppu_memory_read(0x2000), 0xAA);
+        assert_eq!(bus.ppu().current_vram_address(), 0x2001);
+        assert_eq!(bus.ppu().data_read_buffer(), 0);
+    }
+
+    #[test]
+    fn sta_ppudata_palette_write_masks_value_without_changing_read_buffer() {
+        let program = [
+            OPCODE_LDA_IMMEDIATE, 0x3F,
+            OPCODE_STA_ABSOLUTE, 0x06, 0x20,
+            OPCODE_LDA_IMMEDIATE, 0x00,
+            OPCODE_STA_ABSOLUTE, 0x06, 0x20,
+            OPCODE_LDA_IMMEDIATE, 0xFF,
+            OPCODE_STA_ABSOLUTE, 0x07, 0x20,
+        ];
+
+        let (mut cpu, mut bus) = build_cpu_with_program(&program);
+
+        for _ in 0..6 {
+            cpu.step(&mut bus)
+                .expect("Palette PPUDATA write should be successful");
+        }
+
+        assert_eq!(bus.ppu_memory_read(0x3F00), 0x3F);
+        assert_eq!(bus.ppu().current_vram_address(), 0x3F01);
+        assert_eq!(bus.ppu().data_read_buffer(), 0);
+    }
+
+    #[test]
+    fn cpu_ppudata_access_uses_register_mirroring() {
+        let program = [
+            OPCODE_LDA_IMMEDIATE, 0x20,
+            OPCODE_STA_ABSOLUTE, 0x06, 0x20,
+            OPCODE_LDA_IMMEDIATE, 0x00,
+            OPCODE_STA_ABSOLUTE, 0x06, 0x20,
+            OPCODE_LDA_IMMEDIATE, 0x5A,
+            OPCODE_STA_ABSOLUTE, 0x0F, 0x20,
+        ];
+
+        let (mut cpu, mut bus) = build_cpu_with_program(&program);
+        cpu.step(&mut bus).expect("LDA high address should succeed");
+        cpu.step(&mut bus).expect("STA high address should succeed");
+        cpu.step(&mut bus).expect("LDA low address should succeed");
+        cpu.step(&mut bus).expect("STA low address should succeed");
+        cpu.step(&mut bus).expect("LDA value should succeed");
+        cpu.step(&mut bus).expect("Mirrored PPUDATA write should succeed");
+
+        assert_eq!(bus.ppu_memory_read(0x2000), 0x5A);
+    }
+
+    #[test]
+    fn cpu_can_write_two_ppuscroll_values() {
+        let program = [
+            OPCODE_LDA_IMMEDIATE,
+            0x25,
+
+            OPCODE_STA_ABSOLUTE,
+            0x05,
+            0x20,
+
+            OPCODE_LDA_IMMEDIATE,
+            0xA6,
+
+            OPCODE_STA_ABSOLUTE,
+            0x05,
+            0x20,
+        ];
+
+        let (mut cpu, mut bus) =
+            build_cpu_with_program(
+                &program,
+            );
+
+        cpu.step(&mut bus)
+            .expect(
+                "LDA should be successful",
+            );
+
+        cpu.step(&mut bus)
+            .expect(
+                "STA should be successful",
+            );
+
+        assert_eq!(
+            bus.ppu()
+                .temporary_coarse_x(),
+            4
+        );
+
+        assert_eq!(
+            bus.ppu()
+                .fine_x_scroll(),
+            5
+        );
+
+        assert!(
+            bus.ppu()
+                .write_toggle_is_second()
+        );
+
+        cpu.step(&mut bus)
+            .expect(
+                "LDA should be successful",
+            );
+
+        cpu.step(&mut bus)
+            .expect(
+                "STA should be successful",
+            );
+
+        assert_eq!(
+            bus.ppu()
+                .temporary_coarse_y(),
+            20
+        );
+
+        assert_eq!(
+            bus.ppu()
+                .temporary_fine_y(),
+            6
+        );
+
+        assert!(
+            !bus.ppu()
+                .write_toggle_is_second()
+        );
+
+    }
+
+    #[test]
+    fn lda_ppustatus_resets_w_before_next_ppuscroll_first_write() {
+        let program = [
+            // LDA #$25; STA $2005: first horizontal scroll write.
+            OPCODE_LDA_IMMEDIATE,
+            0x25,
+            OPCODE_STA_ABSOLUTE,
+            0x05,
+            0x20,
+
+            // LDA $2002: reading PPUSTATUS resets the shared w toggle.
+            OPCODE_LDA_ABSOLUTE,
+            0x02,
+            0x20,
+
+            // LDA #$12; STA $2005: this must be a new first write.
+            OPCODE_LDA_IMMEDIATE,
+            0x12,
+            OPCODE_STA_ABSOLUTE,
+            0x05,
+            0x20,
+        ];
+
+        let (mut cpu, mut bus) =
+            build_cpu_with_program(&program);
+
+        for _ in 0..5 {
+            cpu.step(&mut bus)
+                .expect("PPU scroll test instruction should succeed");
+        }
+
+        assert_eq!(bus.ppu().temporary_coarse_x(), 2);
+        assert_eq!(bus.ppu().fine_x_scroll(), 2);
+
+        // The last STA was treated as the first PPUSCROLL write.
+        assert!(bus.ppu().write_toggle_is_second());
+    }
+
+    #[test]
+    fn cpu_can_write_two_ppuaddr_values_to_set_vram_address() {
+        let program = [
+            // LDA #$3F; STA $2006: write the high byte.
+            OPCODE_LDA_IMMEDIATE,
+            0x3F,
+            OPCODE_STA_ABSOLUTE,
+            0x06,
+            0x20,
+
+            // LDA #$10; STA $2006: write the low byte.
+            OPCODE_LDA_IMMEDIATE,
+            0x10,
+            OPCODE_STA_ABSOLUTE,
+            0x06,
+            0x20,
+        ];
+
+        let (mut cpu, mut bus) =
+            build_cpu_with_program(&program);
+
+        for _ in 0..4 {
+            cpu.step(&mut bus)
+                .expect("PPUADDR instruction should successful");
+        }
+
+        assert_eq!(bus.ppu().temporary_vram_address(), 0x3F10);
+        assert_eq!(bus.ppu().current_vram_address(), 0x3F10);
+        assert!(!bus.ppu().write_toggle_is_second());
+    }
+
+
 }

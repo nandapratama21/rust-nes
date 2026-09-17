@@ -1,4 +1,6 @@
 use crate::cartridge::Cartridge;
+use crate::ppu::{Ppu, PpuEvents};
+use crate::ppu_memory::PpuMemory;
 
 pub const CPU_RAM_SIZE: usize = 2 * 1024;
 
@@ -9,6 +11,43 @@ const CARTRIDGE_PRG_START: u16 = 0x8000;
 
 // Only convention, dont say unimplemented_read_value its true
 const UNIMPLEMENTED_READ_VALUE: u8 = 0x00;
+
+const PPU_REGISTER_START: u16 = 0x2000;
+const PPU_REGISTER_END: u16 = 0x3FFF;
+
+const PPU_REGISTER_MASK: u16 = 0x0007;
+
+// PPUCTRL is write-only, PPUSTATUS is read-only
+const PPUCTRL: u16 = 0x2000;
+const PPUMASK: u16 = 0x2001;
+const PPUSTATUS: u16 = 0x2002;
+const OAMADDR: u16 = 0x2003;
+const OAMDATA: u16 = 0x2004;
+const PPUSCROLL: u16 = 0x2005;
+const PPUADDR: u16 = 0x2006;
+
+const OAMDMA: u16 =
+    0x4014;
+
+// $2007 -> PPUDATA.
+// This register is what makes the PPU's internal `v` register act as a
+// PPU-memory address.
+//
+// A PPUDATA write should:
+//   1. write to PPU memory at `v`;
+//   2. increment `v` according to the PPUCTRL increment mode.
+//
+// A normal PPUDATA read should:
+//   1. return the old internal read buffer;
+//   2. load PPU memory at `v` into the read buffer;
+//   3. increment `v`.
+//
+// Palette addresses ($3F00-$3FFF) are the exception: palette data is returned
+// immediately instead of being delayed by the read buffer. The same read
+// still refreshes the internal buffer from the nametable memory underneath
+// the palette region. Only a PPUDATA read changes the read buffer; a PPUDATA
+// write does not.
+const PPUDATA: u16 = 0x2007;
 
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +60,13 @@ pub(crate) enum BusAccess {
 pub struct CpuBus {
     ram: [u8; CPU_RAM_SIZE],
     cartridge: Cartridge,
+
+    ppu: Ppu,
+    ppu_memory: PpuMemory,
+
+    ppu_nmi_edge_pending: bool,
+
+    oam_dma_page_pending: Option<u8>,
 
     #[cfg(test)]
     read_log: Vec<(u16, u8)>,
@@ -68,6 +114,11 @@ impl CpuBus {
             ram: [0; CPU_RAM_SIZE],
             cartridge,
 
+            ppu: Ppu::new(),
+            ppu_memory: PpuMemory::new(),
+            ppu_nmi_edge_pending: false,
+            oam_dma_page_pending: None,
+
             #[cfg(test)]
             read_log: Vec::new(),
 
@@ -79,8 +130,105 @@ impl CpuBus {
         }
     }
 
+    pub fn ppu(&self) -> &Ppu {
+        &self.ppu
+    }
+
+    fn latch_ppu_events(&mut self, events: PpuEvents) {
+        if events.nmi_edge() {
+            self.ppu_nmi_edge_pending = true;
+        }
+    }
+
+    pub fn tick_ppu(&mut self) -> PpuEvents {
+        let events = {
+            let ppu =
+                &mut self.ppu;
+
+            let ppu_memory =
+                &mut self.ppu_memory;
+
+            let cartridge =
+                &mut self.cartridge;
+
+            ppu.tick_with_memory(
+                |address| {
+                    ppu_memory.read(
+                        cartridge,
+                        address,
+                    )
+                },
+            )
+        };
+
+        self.latch_ppu_events(events);
+
+        events
+    }
+
+    pub fn take_ppu_nmi_edge_pending(&mut self) -> bool {
+        let pending = self.ppu_nmi_edge_pending;
+
+        self.ppu_nmi_edge_pending = false;
+
+        pending
+    }
+
     fn ram_index(address: u16) -> usize {
+        // The internal RAM has 0x0800 bytes, which is 2^11. Therefore,
+        // 0x07FF has its lowest 11 bits set to 1 and all higher bits set
+        // to 0. ANDing with this mask keeps the lowest 11 address bits,
+        // while clearing bits 11 and above. The result is equivalent to
+        // address % 0x0800 because the modulus is a power of two.
         usize::from(address & CPU_RAM_MIRROR_MASK)
+    }
+
+    fn mirrored_ppu_register(address: u16) -> u16 {
+        // The PPU register block from $2000 to $3FFF mirrors the eight
+        // registers at $2000-$2007 repeatedly. PPU_REGISTER_MASK is 0x0007,
+        // so this keeps the lowest 3 address bits and clears the higher bits.
+        // Because the mirror period is 8 = 2^3, this is equivalent to
+        // (address - PPU_REGISTER_START) % 8, followed by adding $2000.
+        PPU_REGISTER_START | (address & PPU_REGISTER_MASK)
+    }
+
+    fn request_oam_dma(
+        &mut self,
+        page: u8,
+    ) {
+        self.oam_dma_page_pending =
+            Some(page);
+    }
+
+    pub fn take_oam_dma_request(
+        &mut self,
+    ) -> Option<u8> {
+        self.oam_dma_page_pending
+            .take()
+    }
+
+    fn oam_dma_source_address(
+        page: u8,
+        offset: u8,
+    ) -> u16 {
+        (u16::from(page) << 8)
+            | u16::from(offset)
+    }
+
+    pub fn oam_dma_read(
+        &mut self,
+        address: u16,
+    ) -> u8 {
+        self.read(address)
+    }
+
+    pub fn oam_dma_write(
+        &mut self,
+        value: u8,
+    ) {
+        self.ppu.write_oam_data(
+            value,
+        );
     }
 
     pub fn read(&mut self, address: u16) -> u8 {
@@ -89,6 +237,8 @@ impl CpuBus {
                 let index = Self::ram_index(address);
                 self.ram[index]
             }
+
+            PPU_REGISTER_START..=PPU_REGISTER_END => self.read_ppu_register(address),
 
             CARTRIDGE_PRG_START..=0xFFFF => self
                 .cartridge
@@ -107,6 +257,102 @@ impl CpuBus {
         value
     }
 
+    fn read_ppu_register(&mut self, address: u16) -> u8 {
+        let register = Self::mirrored_ppu_register(address);
+
+        match register {
+            PPUSTATUS => self.ppu.read_status(),
+
+            OAMDATA => {
+                self.ppu.read_oam_data()
+            },
+
+            PPUDATA => {
+                self.read_ppudata()
+            }
+
+            _ => UNIMPLEMENTED_READ_VALUE,
+        }
+    }
+
+    fn read_ppudata(
+        &mut self,
+    ) -> u8 {
+        let address =
+            self.ppu.ppudata_address();
+
+        let value =
+            if (0x3F00..=0x3FFF)
+                .contains(&address)
+            {
+                // Palette reads bypass the delayed
+                // return value.
+                let palette_value =
+                    self.ppu_memory_read(
+                        address,
+                    );
+
+                // But the internal read buffer is
+                // still refreshed from the mirrored
+                // nametable "under" palette space.
+                let shadow_address =
+                    address - 0x1000;
+
+                let shadow_value =
+                    self.ppu_memory_read(
+                        shadow_address,
+                    );
+
+                self.ppu
+                    .set_data_read_buffer(
+                        shadow_value,
+                    );
+
+                palette_value
+            } else {
+                let fetched =
+                    self.ppu_memory_read(
+                        address,
+                    );
+
+                self.ppu
+                    .replace_data_read_buffer(
+                        fetched,
+                    )
+            };
+
+        self.ppu
+            .increment_v_after_ppudata();
+
+        value
+    }
+
+    fn write_ppudata(
+        &mut self,
+        value: u8,
+    ) {
+        let address =
+            self.ppu.ppudata_address();
+
+        self.ppu_memory_write(
+            address,
+            value,
+        );
+
+        self.ppu
+            .increment_v_after_ppudata();
+    }
+
+    pub fn ppu_memory_read(
+        &mut self,
+        address: u16,
+    ) -> u8 {
+        self.ppu_memory.read(
+            &mut self.cartridge,
+            address,
+        )
+    }
+
     pub fn write(&mut self, address: u16, value: u8) {
         #[cfg(test)]
         {
@@ -118,6 +364,78 @@ impl CpuBus {
             0x0000..=CPU_RAM_MIRROR_END => {
                 let index = Self::ram_index(address);
                 self.ram[index] = value;
+            }
+
+            PPU_REGISTER_START..=PPU_REGISTER_END => {
+                self.write_ppu_register(address, value);
+            }
+
+            OAMDMA => {
+                self.request_oam_dma(
+                    value,
+                );
+            }
+
+            _ => {
+                // Another unimplemented write, just ignore it
+            }
+        }
+    }
+
+    pub fn ppu_memory_write(
+        &mut self,
+        address: u16,
+        value: u8,
+    ) {
+        self.ppu_memory.write(
+            &mut self.cartridge,
+            address,
+            value,
+        );
+    }
+
+    fn write_ppu_register(&mut self, address: u16, value: u8) {
+        let register = Self::mirrored_ppu_register(address);
+
+        match register {
+            PPUCTRL => {
+                let events = self.ppu.write_ctrl(value);
+
+                self.latch_ppu_events(events);
+            }
+
+            PPUMASK => {
+                self.ppu.write_mask(value);
+            }
+
+            OAMADDR => {
+                self.ppu.write_oam_addr(
+                    value,
+                );
+            }
+
+            OAMDATA => {
+                self.ppu.write_oam_data(
+                    value,
+                );
+            }
+
+            PPUSCROLL => {
+                self.ppu.write_scroll(
+                    value,
+                );
+            }
+
+            PPUADDR => {
+                self.ppu.write_addr(
+                    value,
+                );
+            }
+
+            PPUDATA => {
+                self.write_ppudata(
+                    value,
+                );
             }
 
             _ => {
@@ -157,6 +475,27 @@ mod tests {
         let cartridge = parse_cartridge(rom).expect("ROM test should be valid");
 
         CpuBus::new(cartridge)
+    }
+
+    fn build_test_bus_with_chr_ram() -> CpuBus {
+        let rom_size =
+            INES_HEADER_SIZE
+            + PRG_ROM_BANK_SIZE;
+
+        let mut rom =
+            vec![0; rom_size];
+
+        rom[0] = 0x4E;
+        rom[1] = 0x45;
+        rom[2] = 0x53;
+        rom[3] = 0x1A;
+
+        // One PRG-ROM bank and zero CHR-ROM banks
+        // tell the cartridge parser to create CHR-RAM.
+        rom[4] = 1;
+        rom[5] = 0;
+
+        build_test_bus(&rom)
     }
 
     #[test]
@@ -312,6 +651,27 @@ mod tests {
     }
 
     #[test]
+    fn oam_dma_request_is_consumed_by_take() {
+        let rom = build_nrom_rom(1);
+        let mut bus = build_test_bus(&rom);
+
+        bus.write(
+            OAMDMA,
+            0x02,
+        );
+
+        assert_eq!(
+            bus.take_oam_dma_request(),
+            Some(0x02),
+        );
+
+        assert_eq!(
+            bus.take_oam_dma_request(),
+            None,
+        );
+    }
+
+    #[test]
     fn read_log_records_address_and_returned_value() {
         let rom = build_nrom_rom(1);
         let mut bus = build_test_bus(&rom);
@@ -378,4 +738,263 @@ mod tests {
         bus.clear_access_log();
         assert!(bus.access_log().is_empty());
     }
+
+    #[test]
+    fn ppu_register_addresses_repeat_every_eight_bytes() {
+        assert_eq!(CpuBus::mirrored_ppu_register(0x2000), 0x2000);
+        assert_eq!(CpuBus::mirrored_ppu_register(0x2007), 0x2007);
+        assert_eq!(CpuBus::mirrored_ppu_register(0x2008), 0x2000);
+        assert_eq!(CpuBus::mirrored_ppu_register(0x2012), 0x2002);
+        assert_eq!(CpuBus::mirrored_ppu_register(0x3FF8), 0x2000);
+        assert_eq!(CpuBus::mirrored_ppu_register(0x3FFF), 0x2007);
+    }
+
+    #[test]
+    fn mirrored_ppu_status_read_clears_vblank_flag() {
+        let rom = build_nrom_rom(1);
+        let mut bus = build_test_bus(&rom);
+
+        let ticks_to_vblank_event = u64::from(crate::ppu::NTSC_DOTS_PER_SCANLINE)
+            * u64::from(crate::ppu::NTSC_VBLANK_START_SCANLINE)
+            + u64::from(crate::ppu::VBLANK_EVENT_DOT);
+
+        for _ in 0..ticks_to_vblank_event {
+            bus.tick_ppu();
+        }
+
+        bus.tick_ppu();
+
+        assert!(bus.ppu().vblank_flag());
+
+        let status = bus.read(0x200A);
+
+        assert_ne!(status & crate::ppu::STATUS_VBLANK, 0);
+        assert!(!bus.ppu().vblank_flag());
+    }
+
+    #[test]
+    fn mirrored_ppuctrl_write_can_trigger_immediate_nmi_edge() {
+        let rom = build_nrom_rom(1);
+        let mut bus = build_test_bus(&rom);
+
+        let ticks_to_vblank_event = u64::from(crate::ppu::NTSC_DOTS_PER_SCANLINE)
+            * u64::from(crate::ppu::NTSC_VBLANK_START_SCANLINE)
+            + u64::from(crate::ppu::VBLANK_EVENT_DOT);
+
+        for _ in 0..ticks_to_vblank_event {
+            bus.tick_ppu();
+        }
+
+        bus.tick_ppu();
+        assert!(bus.ppu().vblank_flag());
+
+        bus.write(0x2008, crate::ppu::CTRL_NMI_ENABLE);
+
+        assert!(bus.ppu().nmi_enabled());
+        assert!(bus.take_ppu_nmi_edge_pending());
+        assert!(!bus.take_ppu_nmi_edge_pending());
+    }
+
+    #[test]
+    fn mirrored_non_ppuctrl_write_does_not_change_ppuctrl() {
+        let rom = build_nrom_rom(1);
+        let mut bus = build_test_bus(&rom);
+
+        bus.write(0x2000, 0x80);
+        bus.write(0x2009, 0xFF);
+        bus.write(0x3FFF, 0xAA);
+
+        assert_eq!(bus.ppu().ctrl(), 0x80);
+    }
+
+    #[test]
+    fn ppudata_sequential_writes_store_bytes_and_advance_v() {
+        let rom = build_nrom_rom(1);
+        let mut bus = build_test_bus(&rom);
+
+        bus.write(PPUADDR, 0x20);
+        bus.write(PPUADDR, 0x00);
+
+        bus.write(PPUDATA, 0x11);
+        bus.write(PPUDATA, 0x22);
+        bus.write(PPUDATA, 0x33);
+
+        assert_eq!(bus.ppu_memory_read(0x2000), 0x11);
+        assert_eq!(bus.ppu_memory_read(0x2001), 0x22);
+        assert_eq!(bus.ppu_memory_read(0x2002), 0x33);
+        assert_eq!(bus.ppu().current_vram_address(), 0x2003);
+    }
+
+    #[test]
+    fn ppudata_write_to_chr_rom_keeps_value_but_advances_v() {
+        let mut rom = build_nrom_rom(1);
+        let chr_start = INES_HEADER_SIZE + PRG_ROM_BANK_SIZE;
+        rom[chr_start] = 0x5A;
+
+        let mut bus = build_test_bus(&rom);
+        let before = bus.ppu_memory_read(0x0000);
+
+        bus.write(PPUADDR, 0x00);
+        bus.write(PPUADDR, 0x00);
+
+        bus.write(PPUDATA, before.wrapping_add(1));
+
+        let after = bus.ppu_memory_read(0x0000);
+
+        assert_eq!(after, before);
+        assert_eq!(bus.ppu().current_vram_address(), 0x0001);
+    }
+
+    #[test]
+    fn bus_writes_ppuscroll_and_status_resets_write_toggle() {
+        let rom = build_nrom_rom(1);
+        let mut bus = build_test_bus(&rom);
+
+        // First write to PPUSCROLL sets coarse X and fine X.
+        bus.write(PPUSCROLL, 0x25);
+
+        assert_eq!(bus.ppu().temporary_coarse_x(), 4);
+        assert_eq!(bus.ppu().fine_x_scroll(), 5);
+        assert!(bus.ppu().write_toggle_is_second());
+
+        // Reading PPUSTATUS resets the shared PPUSCROLL/PPUADDR write toggle.
+        let _ = bus.read(PPUSTATUS);
+
+        assert!(!bus.ppu().write_toggle_is_second());
+
+        // $200D mirrors $2005, so this is a new first write.
+        bus.write(0x200D, 0x12);
+
+        assert_eq!(bus.ppu().temporary_coarse_x(), 2);
+        assert_eq!(bus.ppu().fine_x_scroll(), 2);
+        assert!(bus.ppu().write_toggle_is_second());
+
+        // The second write sets coarse Y and fine Y.
+        bus.write(PPUSCROLL, 0xA6);
+
+        assert_eq!(bus.ppu().temporary_coarse_y(), 20);
+        assert_eq!(bus.ppu().temporary_fine_y(), 6);
+        assert!(!bus.ppu().write_toggle_is_second());
+    }
+
+    #[test]
+    fn write_2001_write_ppumask() {
+        let rom = build_nrom_rom(1);
+        let mut bus = build_test_bus(&rom);
+
+        bus.write(0x2001, 0x18);
+
+        assert_eq!(bus.ppu().mask(), 0x18);
+
+        assert!(bus.ppu().rendering_enabled());
+
+        assert!(bus.ppu().background_rendering_enabled());
+
+        assert!(bus.ppu().sprite_rendering_enabled());
+    }
+
+    #[test]
+    fn write_2009_write_ppumask() {
+        let rom = build_nrom_rom(1);
+        let mut bus = build_test_bus(&rom);
+
+        bus.write(0x2009, 0x18);
+
+        assert_eq!(bus.ppu().mask(), 0x18);
+
+        assert!(bus.ppu().rendering_enabled());
+
+        assert!(bus.ppu().background_rendering_enabled());
+
+        assert!(bus.ppu().sprite_rendering_enabled());
+    }
+
+    #[test]
+    fn cpu_bus_ppu_tick_reads_chr_during_sprite_fetch() {
+        let mut bus =
+            build_test_bus_with_chr_ram();
+
+        // Pattern tile 0, row 0.
+        bus.ppu_memory_write(
+            0x0000,
+            0b1010_0101,
+        );
+
+        bus.ppu_memory_write(
+            0x0008,
+            0b0101_1010,
+        );
+
+        // Sprite 0:
+        //
+        // Y
+        // tile
+        // attributes
+        // X
+        bus.write(
+            0x2003,
+            0x00,
+        );
+
+        bus.write(
+            0x2004,
+            0x00,
+        );
+
+        bus.write(
+            0x2004,
+            0x00,
+        );
+
+        bus.write(
+            0x2004,
+            0x00,
+        );
+
+        bus.write(
+            0x2004,
+            20,
+        );
+
+        // Enable sprite rendering.
+        bus.write(
+            0x2001,
+            crate::ppu::MASK_SHOW_SPRITES,
+        );
+
+        // Starting at scanline 0 dot 0.
+        //
+        // Process through dot 264 so slot 0
+        // pattern-high fetch has completed.
+        for _ in 0..265 {
+            let _ =
+                bus.tick_ppu();
+        }
+
+        assert_eq!(
+            bus.ppu()
+                .fetched_sprite_pattern_low(
+                    0,
+                ),
+            0b1010_0101
+        );
+
+        assert_eq!(
+            bus.ppu()
+                .fetched_sprite_pattern_high(
+                    0,
+                ),
+            0b0101_1010
+        );
+
+        assert!(
+            bus.ppu()
+                .fetched_sprite_active(
+                    0,
+                )
+        );
+
+    }
+
+    
 }

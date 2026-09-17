@@ -82,6 +82,12 @@ impl Cartridge {
     pub fn header(&self) -> &InesHeader {
         &self.header
     }
+    
+    pub fn mirroring(
+        &self,
+    ) -> Mirroring {
+        self.header.mirroring
+    }
 
     pub fn trainer(&self) -> Option<&[u8]> {
         // remember this is borrow despite not explicitly written & in front of self.trainer,
@@ -342,6 +348,21 @@ mod tests {
         rom.extend(vec![0xBB; chr_banks as usize * CHR_ROM_BANK_SIZE]);
 
         rom
+    }
+
+    fn build_test_cartridge_with_mirroring(
+        mirroring: Mirroring,
+    ) -> Cartridge {
+        let flags6 = match mirroring {
+            Mirroring::Horizontal => 0x00,
+            Mirroring::Vertical => 0x01,
+            Mirroring::FourScreen => 0x08,
+        };
+
+        let rom = build_test_rom(1, 1, flags6);
+
+        parse_cartridge(&rom)
+            .expect("test cartridge should be valid")
     }
 
     #[test]
@@ -711,6 +732,19 @@ mod tests {
                     crate::mapper::mapper000::Mapper000Error::UnsupportedChrBankCount { actual: 2 }
                 )
             ))
+        );
+    }
+
+    #[test]
+    fn cartridge_returns_mirroring_mode() {
+        let cartridge =
+            build_test_cartridge_with_mirroring(
+                Mirroring::Vertical,
+            );
+
+        assert_eq!(
+            cartridge.mirroring(),
+            Mirroring::Vertical
         );
     }
 }

@@ -4,3 +4,6 @@ pub mod cartridge;
 pub mod bus;
 pub mod cpu;
 pub mod mapper;
+pub mod ppu;
+pub mod scheduler;
+pub mod ppu_memory;
