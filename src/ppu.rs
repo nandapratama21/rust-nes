@@ -1,3 +1,9 @@
+use crate::framebuffer::{
+    FramePixel,
+    Framebuffer,
+};
+
+
 // The PPU follows a raster-scan timing model, similar to an old television.
 // A scanline is one horizontal sweep from left to right. Each dot is one
 // PPU-clock step and represents the current horizontal position of that
@@ -35,6 +41,9 @@ pub const STATUS_VBLANK: u8 = 0b1000_0000;
 
 pub const STATUS_SPRITE_OVERFLOW: u8 =
     0b0010_0000;
+
+pub const STATUS_SPRITE_ZERO_HIT: u8 =
+    0b0100_0000;
 
 // CTRL is in PPUCTRL in $2000
 pub const CTRL_NMI_ENABLE: u8 = 0b1000_0000;
@@ -76,15 +85,20 @@ const SPRITE_ATTRIBUTE_VERTICAL_FLIP: u8 =
 // MASK_SHOW_SPRITES controls sprite rendering across the whole screen.
 // MASK_SHOW_SPRITES_LEFT is a separate edge-mask control: when it is clear,
 // sprites are hidden only in the leftmost eight pixels (x = 0..=7).
+pub const MASK_SHOW_BACKGROUND_LEFT: u8 =
+    0b0000_0010;
+
+pub const MASK_SHOW_SPRITES_LEFT: u8 =
+    0b0000_0100;
+
 pub const MASK_SHOW_BACKGROUND: u8 = 0b0000_1000;
 
 pub const MASK_SHOW_SPRITES: u8 = 0b0001_0000;
 
 pub const MASK_GRAYSCALE: u8 = 0b0000_0001;
 
-pub const MASK_SHOW_BACKGROUND_LEFT: u8 = 0b0000_0010;
-
-pub const MASK_SHOW_SPRITES_LEFT: u8 = 0b0000_0100;
+const MASK_EMPHASIS_BITS: u8 =
+    0b1110_0000;
 
 pub const MASK_EMPHASIZE_RED: u8 = 0b0010_0000;
 
@@ -202,6 +216,62 @@ pub const SECONDARY_OAM_SIZE: usize =
 
 pub const SECONDARY_OAM_SPRITE_CAPACITY: usize =
     8;
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+)]
+pub struct CompositedPixel {
+    source:
+        PixelSource,
+
+    palette_address:
+        u16,
+}
+
+impl Default
+    for CompositedPixel
+{
+    fn default() -> Self {
+        Self {
+            source:
+                PixelSource::Backdrop,
+
+            palette_address:
+                0x3F00,
+        }
+    }
+}
+
+impl CompositedPixel {
+    pub fn source(
+        &self,
+    ) -> PixelSource {
+        self.source
+    }
+
+    pub fn palette_address(
+        &self,
+    ) -> u16 {
+        self.palette_address
+    }
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+)]
+pub enum PixelSource {
+    Backdrop,
+    Background,
+    Sprite,
+}
 
 #[derive(
     Debug,
@@ -397,6 +467,7 @@ pub struct PpuEvents {
     vblank_started: bool,
     vblank_ended: bool,
     nmi_edge: bool,
+    frame_ready: bool,
 }
 
 impl PpuEvents {
@@ -411,9 +482,13 @@ impl PpuEvents {
     pub fn nmi_edge(&self) -> bool {
         self.nmi_edge
     }
+
+    pub fn frame_ready(&self) -> bool {
+        self.frame_ready
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ppu {
     // These coordinates identify the next raster position that tick() will
     // process, not the position that was processed by the previous tick.
@@ -480,6 +555,15 @@ pub struct Ppu {
 
     background:
         BackgroundFetchState,
+
+    current_background_pixel:
+        BackgroundPixel,
+    
+    current_composited_pixel:
+        CompositedPixel,
+
+    framebuffer:
+        Framebuffer,
 }
 
 impl Default for Ppu {
@@ -538,12 +622,162 @@ impl Ppu {
             
             background:
                 BackgroundFetchState::default(),
+            
+            current_background_pixel:
+                BackgroundPixel::default(),
+
+            current_composited_pixel:
+                CompositedPixel::default(),
+
+            framebuffer:
+                Framebuffer::new(),
         }
     }
 
     pub fn current_sprite_pixel(
         &self,
     ) -> SpritePixel {
+        self.current_sprite_pixel
+    }
+
+    pub fn current_background_pixel(
+        &self,
+    ) -> BackgroundPixel {
+        self.current_background_pixel
+    }
+
+    pub fn current_composited_pixel(
+        &self,
+    ) -> CompositedPixel {
+        self.current_composited_pixel
+    }
+
+    pub fn framebuffer(
+        &self,
+    ) -> &Framebuffer {
+        &self.framebuffer
+    }
+
+    fn apply_grayscale(
+        &self,
+        color_index: u8,
+    ) -> u8 {
+        if self.mask
+            & MASK_GRAYSCALE
+            != 0
+        {
+            color_index & 0x30
+        } else {
+            color_index & 0x3F
+        }
+    }
+
+    fn color_emphasis(
+        &self,
+    ) -> u8 {
+        (self.mask
+            & MASK_EMPHASIS_BITS)
+            >> 5
+    }
+
+    fn frame_pixel_from_composited<F>(
+        &mut self,
+        pixel: CompositedPixel,
+        ppu_read: &mut F,
+    ) -> FramePixel
+    where
+        F: FnMut(u16) -> u8,
+    {
+        // When rendering is disabled and v points into the palette range
+        // ($3F00-$3FFF), the PPU can output the palette entry selected by v
+        // instead of always outputting the backdrop entry at $3F00.
+        let palette_value =
+            ppu_read(pixel.palette_address())
+                & 0x3F;
+
+        let color_index =
+            self.apply_grayscale(
+                palette_value,
+            );
+
+        FramePixel::new(
+            color_index,
+            self.color_emphasis(),
+        )
+    }
+
+    fn step_framebuffer<F>(
+        &mut self,
+        ppu_read: &mut F,
+        events: &mut PpuEvents,
+    )
+    where
+        F: FnMut(u16) -> u8,
+    {
+        let Some(x) =
+            self.visible_screen_x()
+        else {
+            return;
+        };
+
+        let Some(y) =
+            self.visible_screen_y()
+        else {
+            return;
+        };
+
+        let frame_pixel =
+            self.frame_pixel_from_composited(
+                self.current_composited_pixel,
+                ppu_read,
+            );
+
+        self.framebuffer.set_pixel(
+            usize::from(x),
+            usize::from(y),
+            frame_pixel,
+        );
+
+        if x == 255 && y == 239 {
+            events.frame_ready = true;
+        }
+    }
+
+    fn effective_background_pixel(
+        &self,
+        x: u16,
+    ) -> BackgroundPixel {
+        if !self.background_rendering_enabled() {
+            return BackgroundPixel::default();
+        }
+
+        if x < 8
+            && self.mask
+                & MASK_SHOW_BACKGROUND_LEFT
+                == 0
+        {
+            return BackgroundPixel::default();
+        }
+
+        self.current_background_pixel
+    }
+
+    fn effective_sprite_pixel(
+        &self,
+        x: u16,
+    ) -> SpritePixel {
+        if !self.sprite_rendering_enabled() {
+            return SpritePixel::default();
+        }
+
+        if x < 8
+            && self.mask
+                & MASK_SHOW_SPRITES_LEFT
+                == 0
+        {
+            return SpritePixel::default();
+        }
+
         self.current_sprite_pixel
     }
 
@@ -997,6 +1231,24 @@ impl Ppu {
 
         Some(
             0x3F10
+                + u16::from(
+                    pixel.palette(),
+                ) * 4
+                + u16::from(
+                    pixel.pattern(),
+                ),
+        )
+    }
+
+    pub fn background_palette_address(
+        pixel: BackgroundPixel,
+    ) -> Option<u16> {
+        if pixel.is_transparent() {
+            return None;
+        }
+
+        Some(
+            0x3F00
                 + u16::from(
                     pixel.palette(),
                 ) * 4
@@ -1879,6 +2131,112 @@ impl Ppu {
         self.v & 0x3FFF
     }
 
+    fn should_set_sprite_zero_hit(
+        &self,
+        x: u16,
+        background: BackgroundPixel,
+        sprite: SpritePixel,
+    ) -> bool {
+        if self.sprite_zero_hit_flag() {
+            return false;
+        }
+
+        if x == 255 {
+            return false;
+        }
+
+        if background.is_transparent()
+            || sprite.is_transparent()
+        {
+            return false;
+        }
+
+        if !sprite.is_sprite_zero() {
+            return false;
+        }
+
+        true
+    }
+
+    fn composite_pixels(
+        &self,
+        background:
+            BackgroundPixel,
+        sprite:
+            SpritePixel,
+    ) -> CompositedPixel {
+        let bg_opaque =
+            !background.is_transparent();
+
+        let sprite_opaque =
+            !sprite.is_transparent();
+
+        match (
+            bg_opaque,
+            sprite_opaque,
+        ) {
+            (false, false) => {
+                CompositedPixel::default()
+            }
+
+            (true, false) => {
+                CompositedPixel {
+                    source:
+                        PixelSource::Background,
+
+                    palette_address:
+                        Self::background_palette_address(
+                            background,
+                        )
+                        .expect(
+                            "opaque BG should have palette",
+                        ),
+                }
+            }
+
+            (false, true) => {
+                CompositedPixel {
+                    source:
+                        PixelSource::Sprite,
+
+                    palette_address:
+                        Self::sprite_palette_address(
+                            sprite,
+                        )
+                        .expect(
+                            "opaque sprite should have palette",
+                        ),
+                }
+            }
+
+            (true, true) => {
+                if sprite.behind_background() {
+                    CompositedPixel {
+                        source:
+                            PixelSource::Background,
+
+                        palette_address:
+                            Self::background_palette_address(
+                                background,
+                            )
+                            .unwrap(),
+                    }
+                } else {
+                    CompositedPixel {
+                        source:
+                            PixelSource::Sprite,
+
+                        palette_address:
+                            Self::sprite_palette_address(
+                                sprite,
+                            )
+                            .unwrap(),
+                    }
+                }
+            }
+        }
+    }
+
     fn background_nametable_address(
         &self,
     ) -> u16 {
@@ -1965,6 +2323,69 @@ impl Ppu {
             + 1) as u8
     }
 
+    fn step_pixel_compositor(
+        &mut self,
+    ) {
+        self.current_composited_pixel =
+            CompositedPixel::default();
+
+        let Some(x) =
+            self.visible_screen_x()
+        else {
+            return;
+        };
+
+        let background =
+            self.effective_background_pixel(
+                x,
+            );
+
+        let sprite =
+            self.effective_sprite_pixel(
+                x,
+            );
+
+        if self.should_set_sprite_zero_hit(
+            x,
+            background,
+            sprite,
+        ) {
+            self.set_sprite_zero_hit_flag(
+                true,
+            );
+        }
+
+        self.current_composited_pixel =
+            self.composite_pixels(
+                background,
+                sprite,
+            );
+    }
+
+    fn step_background_output(
+        &mut self,
+    ) {
+        self.current_background_pixel =
+            BackgroundPixel::default();
+
+        if !self.is_visible_scanline() {
+            return;
+        }
+
+        if !(1..=256)
+            .contains(&self.dot)
+        {
+            return;
+        }
+
+        if !self.background_rendering_enabled() {
+            return;
+        }
+
+        self.current_background_pixel =
+            self.background_pixel_from_shifters();
+    }
+
     fn step_background_fetch<F>(
         &mut self,
         ppu_read: &mut F,
@@ -2034,6 +2455,34 @@ impl Ppu {
         }
     }
 
+    fn step_background_extra_nametable_fetch<F>(
+        &mut self,
+        ppu_read: &mut F,
+    )
+    where
+        F: FnMut(u16) -> u8,
+    {
+        if !self.rendering_enabled() {
+            return;
+        }
+
+        if !(
+            self.is_visible_scanline()
+            || self.is_pre_render_scanline()
+        ) {
+            return;
+        }
+
+        if self.dot == 338
+            || self.dot == 340
+        {
+            let address =
+                self.background_nametable_address();
+
+            let _ = ppu_read(address);
+        }
+    }
+
     fn step_background_shifter_load(
         &mut self,
     ) {
@@ -2074,6 +2523,37 @@ impl Ppu {
         if self.should_load_background_shifters() {
             self.load_background_shifters();
         }
+    }
+
+    fn step_background_pipeline<F>(
+        &mut self,
+        ppu_read: &mut F,
+    )
+    where
+        F: FnMut(u16) -> u8,
+    {
+        if !self.rendering_enabled() {
+            return;
+        }
+
+        if !(
+            self.is_visible_scanline()
+            || self.is_pre_render_scanline()
+        ) {
+            return;
+        }
+
+        self.step_background_shifters();
+
+        self.step_background_fetch(
+            ppu_read,
+        );
+
+        self.step_render_scroll_address();
+
+        self.step_background_extra_nametable_fetch(
+            ppu_read,
+        );
     }
 
     fn load_background_shifters(
@@ -2388,6 +2868,38 @@ impl Ppu {
                 & VERTICAL_SCROLL_BITS_MASK);
     }
 
+    fn step_render_scroll_address(
+        &mut self,
+    ) {
+        if !self.rendering_enabled() {
+            return;
+        }
+
+        if !(
+            self.is_visible_scanline()
+                || self.is_pre_render_scanline()
+        ) {
+            return;
+        }
+
+        // End of visible tile fetches.
+        if self.dot == 256 {
+            self.increment_y();
+        }
+
+        // Beginning of HBlank.
+        if self.dot == 257 {
+            self.copy_horizontal_scroll_t_to_v();
+        }
+
+        // Pre-render vertical reload.
+        if self.is_pre_render_scanline()
+            && (280..=304).contains(&self.dot)
+        {
+            self.copy_vertical_scroll_t_to_v();
+        }
+    }
+
     fn increment_y(
         &mut self,
     ) {
@@ -2603,6 +3115,14 @@ impl Ppu {
             != 0
     }
 
+    pub fn sprite_zero_hit_flag(
+        &self,
+    ) -> bool {
+        self.status
+            & STATUS_SPRITE_ZERO_HIT
+            != 0
+    }
+
     pub fn read_status(&mut self) -> u8 {
         // Reading PPUSTATUS returns the old VBlank state in bit 7,
         // then clears the internal VBlank flag.
@@ -2655,6 +3175,19 @@ impl Ppu {
         );
     }
 
+    fn set_sprite_zero_hit_flag(
+        &mut self,
+        value: bool,
+    ) {
+        if value {
+            self.status |=
+                STATUS_SPRITE_ZERO_HIT;
+        } else {
+            self.status &=
+                !STATUS_SPRITE_ZERO_HIT;
+        }
+    }
+
     fn set_vblank_flag(&mut self, value: bool) {
         if value {
             self.status |= STATUS_VBLANK;
@@ -2701,12 +3234,25 @@ impl Ppu {
                 false,
             );
 
+            self.set_sprite_zero_hit_flag(
+                false,
+            );
+
             events.vblank_ended = true;
 
             let _ = self.update_nmi_line();
         }
 
+        self.step_background_output();
         self.step_sprite_output();
+        self.step_pixel_compositor();
+        self.step_framebuffer(
+            &mut ppu_read,
+            &mut events,
+        );
+        self.step_background_pipeline(
+            &mut ppu_read,
+        );
         self.step_sprite_pipeline();
         self.step_sprite_fetch(
             &mut ppu_read,
@@ -2771,6 +3317,34 @@ impl Ppu {
 
     pub fn is_visible_scanline(&self) -> bool {
         self.scanline >= NTSC_FIRST_VISIBLE_SCANLINE && self.scanline <= NTSC_LAST_VISIBLE_SCANLINE
+    }
+
+    // For our logical framebuffer, visible dots map directly to screen X:
+    // dot 1 -> x=0, ..., dot 256 -> x=255. This is a convenient common
+    // emulator model. The physical 2C02 has internal pipeline delays: NESdev
+    // notes that sprite-zero-hit circuitry behaves as though the picture
+    // starts at cycle 2, while the physical pixel output is delayed further.
+    // https://www.nesdev.org/wiki/PPU_rendering
+    fn visible_screen_x(
+        &self,
+    ) -> Option<u16> {
+        if !self.is_visible_scanline()
+            || !(1..=256).contains(&self.dot)
+        {
+            return None;
+        }
+
+        Some(self.dot - 1)
+    }
+
+    fn visible_screen_y(
+        &self,
+    ) -> Option<u16> {
+        if !self.is_visible_scanline() {
+            return None;
+        }
+
+        Some(self.scanline)
     }
 
     pub fn is_post_render_scanline(&self) -> bool {
@@ -4432,6 +5006,131 @@ mod tests {
     }
 
     #[test]
+    fn sprite_zero_hit_flag_reports_set_and_cleared_value() {
+        let mut ppu = Ppu::new();
+
+        ppu.set_sprite_zero_hit_flag(true);
+        assert!(ppu.sprite_zero_hit_flag());
+
+        ppu.set_sprite_zero_hit_flag(false);
+        assert!(!ppu.sprite_zero_hit_flag());
+    }
+
+    #[test]
+    fn should_set_sprite_zero_hit_checks_all_hardware_conditions() {
+        let mut ppu = Ppu::new();
+
+        let background = BackgroundPixel {
+            pattern: 1,
+            palette: 0,
+        };
+
+        let sprite_zero = SpritePixel {
+            pattern: 1,
+            palette: 0,
+            behind_background: false,
+            is_sprite_zero: true,
+            source_unit: Some(0),
+        };
+
+        // Opaque sprite 0 over opaque background can set the flag at x=254.
+        assert!(ppu.should_set_sprite_zero_hit(
+            254,
+            background,
+            sprite_zero,
+        ));
+
+        // The rightmost visible pixel is explicitly excluded by the PPU.
+        assert!(!ppu.should_set_sprite_zero_hit(
+            255,
+            background,
+            sprite_zero,
+        ));
+
+        let transparent_background = BackgroundPixel {
+            pattern: 0,
+            ..background
+        };
+        assert!(!ppu.should_set_sprite_zero_hit(
+            10,
+            transparent_background,
+            sprite_zero,
+        ));
+
+        let transparent_sprite = SpritePixel {
+            pattern: 0,
+            ..sprite_zero
+        };
+        assert!(!ppu.should_set_sprite_zero_hit(
+            10,
+            background,
+            transparent_sprite,
+        ));
+
+        let other_sprite = SpritePixel {
+            is_sprite_zero: false,
+            ..sprite_zero
+        };
+        assert!(!ppu.should_set_sprite_zero_hit(
+            10,
+            background,
+            other_sprite,
+        ));
+
+        // A hit can be reported only once until the pre-render clear.
+        ppu.set_sprite_zero_hit_flag(true);
+        assert!(!ppu.should_set_sprite_zero_hit(
+            10,
+            background,
+            sprite_zero,
+        ));
+    }
+
+    #[test]
+    fn pre_render_dot_one_clears_sprite_zero_hit() {
+        let mut ppu = Ppu::new();
+
+        ppu.set_sprite_zero_hit_flag(true);
+        assert!(ppu.sprite_zero_hit_flag());
+
+        ppu.scanline = NTSC_PRE_RENDER_SCANLINE;
+        ppu.dot = 1;
+
+        let _ = ppu.tick();
+
+        assert!(!ppu.sprite_zero_hit_flag());
+    }
+
+    #[test]
+    fn pre_render_dot_zero_does_not_clear_status_flags() {
+        let mut ppu = Ppu::new();
+
+        ppu.status =
+            STATUS_VBLANK
+                | STATUS_SPRITE_OVERFLOW
+                | STATUS_SPRITE_ZERO_HIT;
+        ppu.scanline = NTSC_PRE_RENDER_SCANLINE;
+        ppu.dot = 0;
+
+        let _ = ppu.tick();
+
+        assert!(ppu.vblank_flag());
+        assert!(ppu.sprite_overflow_flag());
+        assert!(ppu.sprite_zero_hit_flag());
+    }
+
+    #[test]
+    fn read_ppustatus_does_not_clear_sprite_zero_hit() {
+        let mut ppu = Ppu::new();
+
+        ppu.set_sprite_zero_hit_flag(true);
+
+        let _ = ppu.read_status();
+
+        assert!(ppu.sprite_zero_hit_flag());
+    }
+
+    #[test]
     fn overflow_set_incremental_tail_and_diagonal_increment_for_n_and_m() {
         let mut ppu =
             Ppu::new();
@@ -5775,6 +6474,513 @@ mod tests {
     }
 
     #[test]
+    fn background_left_mask_hides_only_the_first_eight_pixels() {
+        let mut ppu = Ppu::new();
+
+        ppu.write_mask(MASK_SHOW_BACKGROUND);
+
+        ppu.current_background_pixel = BackgroundPixel {
+            pattern: 1,
+            palette: 0,
+        };
+
+        assert!(
+            ppu.effective_background_pixel(0)
+                .is_transparent()
+        );
+
+        assert_eq!(
+            ppu.effective_background_pixel(8)
+                .pattern(),
+            1
+        );
+    }
+
+    #[test]
+    fn step_pixel_compositor_selects_source_and_palette_by_priority() {
+        let mut ppu = Ppu::new();
+
+        ppu.write_mask(
+            MASK_SHOW_BACKGROUND
+                | MASK_SHOW_BACKGROUND_LEFT
+                | MASK_SHOW_SPRITES
+                | MASK_SHOW_SPRITES_LEFT,
+        );
+        ppu.scanline = 10;
+        ppu.dot = 20;
+
+        ppu.current_background_pixel = BackgroundPixel {
+            pattern: 1,
+            palette: 0,
+        };
+        ppu.current_sprite_pixel = SpritePixel {
+            pattern: 2,
+            palette: 1,
+            behind_background: false,
+            is_sprite_zero: false,
+            source_unit: Some(0),
+        };
+
+        ppu.step_pixel_compositor();
+
+        assert_eq!(
+            ppu.current_composited_pixel().source(),
+            PixelSource::Sprite,
+        );
+        assert_eq!(
+            ppu.current_composited_pixel().palette_address(),
+            0x3F16,
+        );
+
+        // An opaque background hides an opaque sprite marked behind it.
+        ppu.current_sprite_pixel = SpritePixel {
+            behind_background: true,
+            ..ppu.current_sprite_pixel
+        };
+        ppu.step_pixel_compositor();
+
+        assert_eq!(
+            ppu.current_composited_pixel().source(),
+            PixelSource::Background,
+        );
+        assert_eq!(
+            ppu.current_composited_pixel().palette_address(),
+            0x3F01,
+        );
+
+        // Sprite-zero hit is detected even when sprite 0 is behind BG.
+        ppu.current_sprite_pixel = SpritePixel {
+            is_sprite_zero: true,
+            ..ppu.current_sprite_pixel
+        };
+        ppu.step_pixel_compositor();
+
+        assert!(ppu.sprite_zero_hit_flag());
+        assert_eq!(
+            ppu.current_composited_pixel().source(),
+            PixelSource::Background,
+        );
+    }
+
+    #[test]
+    fn step_pixel_compositor_handles_transparency_and_layer_masks() {
+        let mut ppu = Ppu::new();
+
+        ppu.write_mask(
+            MASK_SHOW_BACKGROUND
+                | MASK_SHOW_BACKGROUND_LEFT
+                | MASK_SHOW_SPRITES
+                | MASK_SHOW_SPRITES_LEFT,
+        );
+        ppu.scanline = 10;
+        ppu.dot = 20;
+
+        ppu.current_background_pixel = BackgroundPixel::default();
+        ppu.current_sprite_pixel = SpritePixel::default();
+        ppu.step_pixel_compositor();
+
+        assert_eq!(
+            ppu.current_composited_pixel(),
+            CompositedPixel::default(),
+        );
+
+        // Only opaque BG: select the background palette entry.
+        ppu.current_background_pixel = BackgroundPixel {
+            pattern: 3,
+            palette: 2,
+        };
+        ppu.step_pixel_compositor();
+
+        assert_eq!(
+            ppu.current_composited_pixel().source(),
+            PixelSource::Background,
+        );
+        assert_eq!(
+            ppu.current_composited_pixel().palette_address(),
+            0x3F0B,
+        );
+
+        // Only opaque sprite: select the sprite palette entry.
+        ppu.current_background_pixel = BackgroundPixel::default();
+        ppu.current_sprite_pixel = SpritePixel {
+            pattern: 1,
+            palette: 3,
+            behind_background: true,
+            is_sprite_zero: false,
+            source_unit: Some(0),
+        };
+        ppu.step_pixel_compositor();
+
+        assert_eq!(
+            ppu.current_composited_pixel().source(),
+            PixelSource::Sprite,
+        );
+        assert_eq!(
+            ppu.current_composited_pixel().palette_address(),
+            0x3F1D,
+        );
+
+        // Disable both layers: output falls back to universal backdrop.
+        ppu.write_mask(0);
+        ppu.current_background_pixel = BackgroundPixel {
+            pattern: 1,
+            palette: 0,
+        };
+        ppu.current_sprite_pixel = SpritePixel {
+            pattern: 1,
+            palette: 0,
+            behind_background: false,
+            is_sprite_zero: false,
+            source_unit: Some(0),
+        };
+        ppu.step_pixel_compositor();
+
+        assert_eq!(
+            ppu.current_composited_pixel(),
+            CompositedPixel::default(),
+        );
+    }
+
+    #[test]
+    fn step_pixel_compositor_applies_each_left_edge_mask() {
+        let mut ppu = Ppu::new();
+
+        ppu.scanline = 10;
+        ppu.dot = 1; // Visible x = 0.
+        ppu.current_background_pixel = BackgroundPixel {
+            pattern: 1,
+            palette: 0,
+        };
+        ppu.current_sprite_pixel = SpritePixel {
+            pattern: 1,
+            palette: 1,
+            behind_background: false,
+            is_sprite_zero: false,
+            source_unit: Some(0),
+        };
+
+        // Main layer enables without left enables hide both pixels at x=0.
+        ppu.write_mask(
+            MASK_SHOW_BACKGROUND
+                | MASK_SHOW_SPRITES,
+        );
+        ppu.step_pixel_compositor();
+        assert_eq!(
+            ppu.current_composited_pixel(),
+            CompositedPixel::default(),
+        );
+
+        // Background left enable reveals BG while sprite left remains clipped.
+        ppu.write_mask(
+            MASK_SHOW_BACKGROUND
+                | MASK_SHOW_BACKGROUND_LEFT
+                | MASK_SHOW_SPRITES,
+        );
+        ppu.step_pixel_compositor();
+        assert_eq!(
+            ppu.current_composited_pixel().source(),
+            PixelSource::Background,
+        );
+
+        // Sprite left enable reveals sprite while BG left remains clipped.
+        ppu.write_mask(
+            MASK_SHOW_BACKGROUND
+                | MASK_SHOW_SPRITES
+                | MASK_SHOW_SPRITES_LEFT,
+        );
+        ppu.step_pixel_compositor();
+        assert_eq!(
+            ppu.current_composited_pixel().source(),
+            PixelSource::Sprite,
+        );
+    }
+
+    #[test]
+    fn step_pixel_compositor_masks_sprite_zero_hit_and_keeps_it_sticky() {
+        for mask in [
+            MASK_SHOW_BACKGROUND,
+            MASK_SHOW_SPRITES,
+        ] {
+            let mut ppu = Ppu::new();
+            ppu.write_mask(mask);
+            ppu.scanline = 10;
+            ppu.dot = 9; // x = 8, outside the left-edge clipping region.
+            ppu.current_background_pixel = BackgroundPixel {
+                pattern: 1,
+                palette: 0,
+            };
+            ppu.current_sprite_pixel = SpritePixel {
+                pattern: 1,
+                palette: 0,
+                behind_background: false,
+                is_sprite_zero: true,
+                source_unit: Some(0),
+            };
+
+            ppu.step_pixel_compositor();
+
+            assert!(!ppu.sprite_zero_hit_flag());
+        }
+
+        let mut ppu = Ppu::new();
+        ppu.write_mask(
+            MASK_SHOW_BACKGROUND
+                | MASK_SHOW_SPRITES,
+        );
+        ppu.scanline = 10;
+        ppu.dot = 1; // x = 0.
+        ppu.current_background_pixel = BackgroundPixel {
+            pattern: 1,
+            palette: 0,
+        };
+        ppu.current_sprite_pixel = SpritePixel {
+            pattern: 1,
+            palette: 0,
+            behind_background: false,
+            is_sprite_zero: true,
+            source_unit: Some(0),
+        };
+
+        // Both left-edge enables are clear, so the effective pixels are
+        // transparent and cannot set sprite-zero hit.
+        ppu.step_pixel_compositor();
+        assert!(!ppu.sprite_zero_hit_flag());
+
+        ppu.write_mask(
+            MASK_SHOW_BACKGROUND
+                | MASK_SHOW_BACKGROUND_LEFT
+                | MASK_SHOW_SPRITES
+                | MASK_SHOW_SPRITES_LEFT,
+        );
+        ppu.step_pixel_compositor();
+        assert!(ppu.sprite_zero_hit_flag());
+
+        // Later non-overlapping pixels do not clear a hit already latched.
+        ppu.current_background_pixel = BackgroundPixel::default();
+        ppu.step_pixel_compositor();
+        assert!(ppu.sprite_zero_hit_flag());
+    }
+
+    #[test]
+    fn step_pixel_compositor_clears_stale_output_outside_visible_pixels() {
+        let mut ppu = Ppu::new();
+
+        ppu.current_composited_pixel = CompositedPixel {
+            source: PixelSource::Sprite,
+            palette_address: 0x3F16,
+        };
+        ppu.scanline = 10;
+        ppu.dot = 0;
+
+        ppu.step_pixel_compositor();
+
+        assert_eq!(
+            ppu.current_composited_pixel(),
+            CompositedPixel::default(),
+        );
+
+        // x=255 is visible and composited, but sprite-zero hit is excluded.
+        ppu.write_mask(
+            MASK_SHOW_BACKGROUND
+                | MASK_SHOW_BACKGROUND_LEFT
+                | MASK_SHOW_SPRITES
+                | MASK_SHOW_SPRITES_LEFT,
+        );
+        ppu.dot = 256;
+        ppu.current_background_pixel = BackgroundPixel {
+            pattern: 1,
+            palette: 0,
+        };
+        ppu.current_sprite_pixel = SpritePixel {
+            pattern: 1,
+            palette: 0,
+            behind_background: false,
+            is_sprite_zero: true,
+            source_unit: Some(0),
+        };
+
+        ppu.step_pixel_compositor();
+
+        assert_eq!(
+            ppu.current_composited_pixel().source(),
+            PixelSource::Sprite,
+        );
+        assert!(!ppu.sprite_zero_hit_flag());
+    }
+
+    #[test]
+    fn composite_pixels_covers_transparency_and_priority_cases() {
+        let ppu = Ppu::new();
+
+        let transparent_background =
+            BackgroundPixel::default();
+        let transparent_sprite =
+            SpritePixel::default();
+
+        let opaque_background =
+            BackgroundPixel {
+                pattern: 1,
+                palette: 2,
+            };
+        let opaque_sprite =
+            SpritePixel {
+                pattern: 2,
+                palette: 1,
+                behind_background: false,
+                is_sprite_zero: false,
+                source_unit: Some(0),
+            };
+        let behind_sprite =
+            SpritePixel {
+                behind_background: true,
+                ..opaque_sprite
+            };
+
+        // Both transparent: select the universal backdrop entry.
+        assert_eq!(
+            ppu.composite_pixels(
+                transparent_background,
+                transparent_sprite,
+            ),
+            CompositedPixel::default(),
+        );
+
+        let transparent_sprite_behind =
+            SpritePixel {
+                behind_background: true,
+                ..transparent_sprite
+            };
+
+        assert_eq!(
+            ppu.composite_pixels(
+                transparent_background,
+                transparent_sprite_behind,
+            ),
+            CompositedPixel::default(),
+        );
+
+        // Opaque background and transparent sprite: select background.
+        let background_only =
+            ppu.composite_pixels(
+                opaque_background,
+                transparent_sprite,
+            );
+
+        assert_eq!(
+            background_only.source(),
+            PixelSource::Background,
+        );
+        assert_eq!(
+            background_only.palette_address(),
+            0x3F09,
+        );
+
+        let background_with_behind_transparent_sprite =
+            ppu.composite_pixels(
+                opaque_background,
+                transparent_sprite_behind,
+            );
+
+        assert_eq!(
+            background_with_behind_transparent_sprite.source(),
+            PixelSource::Background,
+        );
+        assert_eq!(
+            background_with_behind_transparent_sprite.palette_address(),
+            0x3F09,
+        );
+
+        // Transparent background and opaque sprite: select sprite.
+        let sprite_only =
+            ppu.composite_pixels(
+                transparent_background,
+                opaque_sprite,
+            );
+
+        assert_eq!(
+            sprite_only.source(),
+            PixelSource::Sprite,
+        );
+        assert_eq!(
+            sprite_only.palette_address(),
+            0x3F16,
+        );
+
+        let behind_sprite_with_transparent_background =
+            ppu.composite_pixels(
+                transparent_background,
+                behind_sprite,
+            );
+
+        assert_eq!(
+            behind_sprite_with_transparent_background.source(),
+            PixelSource::Sprite,
+        );
+        assert_eq!(
+            behind_sprite_with_transparent_background.palette_address(),
+            0x3F16,
+        );
+
+        // If both are opaque, a behind-background sprite loses.
+        let background_in_front =
+            ppu.composite_pixels(
+                opaque_background,
+                behind_sprite,
+            );
+
+        assert_eq!(
+            background_in_front.source(),
+            PixelSource::Background,
+        );
+        assert_eq!(
+            background_in_front.palette_address(),
+            0x3F09,
+        );
+
+        // An in-front sprite wins when both pixels are opaque.
+        let sprite_in_front =
+            ppu.composite_pixels(
+                opaque_background,
+                opaque_sprite,
+            );
+
+        assert_eq!(
+            sprite_in_front.source(),
+            PixelSource::Sprite,
+        );
+        assert_eq!(
+            sprite_in_front.palette_address(),
+            0x3F16,
+        );
+    }
+
+    #[test]
+    fn sprites_left_mask_hides_only_the_first_eight_pixels() {
+        let mut ppu = Ppu::new();
+
+        ppu.write_mask(MASK_SHOW_SPRITES);
+
+        ppu.current_sprite_pixel = SpritePixel {
+            pattern: 1,
+            palette: 0,
+            behind_background: false,
+            is_sprite_zero: true,
+            source_unit: Some(0),
+        };
+
+        assert!(
+            ppu.effective_sprite_pixel(0)
+                .is_transparent()
+        );
+
+        assert_eq!(
+            ppu.effective_sprite_pixel(8)
+                .pattern(),
+            1
+        );
+    }
+
+    #[test]
     fn sprite_pixel_to_palette_address() {
         let pixel =
             SpritePixel {
@@ -6274,6 +7480,273 @@ mod tests {
             ppu.v
                 & !HORIZONTAL_SCROLL_BITS_MASK,
             old_vertical
+        );
+    }
+
+    #[test]
+    fn vertical_scroll_copy_keeps_horizontal_bits() {
+        let mut ppu =
+            Ppu::new();
+
+        ppu.v =
+            0x0415;
+
+        ppu.t =
+            0x7320;
+
+        let old_horizontal =
+            ppu.v
+                & HORIZONTAL_SCROLL_BITS_MASK;
+
+        ppu.copy_vertical_scroll_t_to_v();
+
+        assert_eq!(
+            ppu.v
+                & HORIZONTAL_SCROLL_BITS_MASK,
+            old_horizontal
+        );
+
+        assert_eq!(
+            ppu.v
+                & VERTICAL_SCROLL_BITS_MASK,
+            ppu.t
+                & VERTICAL_SCROLL_BITS_MASK
+        );
+    }
+
+    #[test]
+    fn step_render_scroll_address_increments_vertical_scroll() {
+        let mut ppu =
+            Ppu::new();
+
+        ppu.write_mask(
+            MASK_SHOW_BACKGROUND,
+        );
+
+        ppu.scanline =
+            10;
+
+        ppu.dot =
+            256;
+
+        // fine Y = 2.
+        ppu.v =
+            2 << 12;
+
+        ppu.step_render_scroll_address();
+
+        assert_eq!(
+            (ppu.v & FINE_Y_MASK)
+                >> 12,
+            3
+        );
+    }
+
+    #[test]
+    fn step_render_scroll_address_copies_horizontal_scroll() {
+        let mut ppu =
+            Ppu::new();
+
+        ppu.write_mask(
+            MASK_SHOW_BACKGROUND,
+        );
+
+        ppu.scanline =
+            10;
+
+        ppu.dot =
+            257;
+
+        ppu.v =
+            0x0000;
+
+        ppu.t =
+            0x0417;
+
+        ppu.step_render_scroll_address();
+
+        assert_eq!(
+            ppu.v
+                & HORIZONTAL_SCROLL_BITS_MASK,
+            0x0417
+        );
+    }
+
+    #[test]
+    fn step_render_scroll_address_copies_vertical_scroll() {
+        let mut ppu =
+            Ppu::new();
+
+        ppu.write_mask(
+            MASK_SHOW_BACKGROUND,
+        );
+
+        ppu.scanline =
+            NTSC_PRE_RENDER_SCANLINE;
+
+        ppu.dot =
+            280;
+
+        ppu.v =
+            0x0000;
+
+        ppu.t =
+            0x7BE0;
+
+        ppu.step_render_scroll_address();
+
+        assert_eq!(
+            ppu.v
+                & VERTICAL_SCROLL_BITS_MASK,
+            0x7BE0
+        );
+    }
+
+    #[test]
+    fn background_shifters_yield_pattern_and_palette() {
+        let mut ppu =
+            Ppu::new();
+
+        ppu.x =
+            0;
+
+        ppu.background.pattern_shift_low =
+            0x8000;
+
+        ppu.background.pattern_shift_high =
+            0x8000;
+
+        // palette 2 = binary 10.
+        ppu.background.attribute_shift_low =
+            0x0000;
+
+        ppu.background.attribute_shift_high =
+            0x8000;
+
+        let pixel =
+            ppu.background_pixel_from_shifters();
+
+        assert_eq!(
+            pixel.pattern(),
+            3
+        );
+
+        assert_eq!(
+            pixel.palette(),
+            2
+        );
+    }
+
+    #[test]
+    fn background_pixel_to_palette_address() {
+        let pixel =
+            BackgroundPixel {
+                pattern: 3,
+                palette: 2,
+            };
+
+        assert_eq!(
+            Ppu::background_palette_address(
+                pixel,
+            ),
+            Some(0x3F0B)
+        );
+    }
+
+    #[test]
+    fn apply_grayscale_keeps_only_grayscale_column() {
+        let mut ppu =
+            Ppu::new();
+
+        ppu.write_mask(
+            MASK_GRAYSCALE,
+        );
+
+        assert_eq!(
+            ppu.apply_grayscale(0x25),
+            0x20
+        );
+    }
+
+    #[test]
+    fn apply_grayscale_keeps_six_color_bits_when_disabled() {
+        let ppu =
+            Ppu::new();
+
+        assert_eq!(
+            ppu.apply_grayscale(0xE5),
+            0x25
+        );
+    }
+
+    #[test]
+    fn frame_pixel_from_composited_reads_palette_applies_grayscale_and_emphasis() {
+        let mut ppu =
+            Ppu::new();
+
+        ppu.write_mask(
+            MASK_GRAYSCALE
+                | MASK_EMPHASIZE_RED
+                | MASK_EMPHASIZE_BLUE,
+        );
+
+        let pixel =
+            CompositedPixel {
+                source:
+                    PixelSource::Backdrop,
+                palette_address:
+                    0x3F11,
+            };
+
+        let mut read_address =
+            None;
+
+        let frame_pixel =
+            ppu.frame_pixel_from_composited(
+                pixel,
+                &mut |address| {
+                    read_address =
+                        Some(address);
+                    0xE5
+                },
+            );
+
+        assert_eq!(
+            read_address,
+            Some(0x3F11)
+        );
+
+        assert_eq!(
+            frame_pixel.color_index(),
+            0x20
+        );
+
+        // Red and blue emphasis bits become bits 0 and 2.
+        assert_eq!(
+            frame_pixel.emphasis(),
+            0b101
+        );
+    }
+
+    #[test]
+    fn frame_pixel_from_composited_keeps_palette_color_without_grayscale() {
+        let mut ppu =
+            Ppu::new();
+
+        let frame_pixel =
+            ppu.frame_pixel_from_composited(
+                CompositedPixel::default(),
+                &mut |_| 0xE5,
+            );
+
+        assert_eq!(
+            frame_pixel.color_index(),
+            0x25
+        );
+
+        assert_eq!(
+            frame_pixel.emphasis(),
+            0
         );
     }
 

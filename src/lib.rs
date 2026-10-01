@@ -7,3 +7,5 @@ pub mod mapper;
 pub mod ppu;
 pub mod scheduler;
 pub mod ppu_memory;
+pub mod framebuffer;
+pub mod frontend;

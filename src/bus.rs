@@ -1,3 +1,4 @@
+use crate::framebuffer::Framebuffer;
 use crate::cartridge::Cartridge;
 use crate::ppu::{Ppu, PpuEvents};
 use crate::ppu_memory::PpuMemory;
@@ -68,6 +69,8 @@ pub struct CpuBus {
 
     oam_dma_page_pending: Option<u8>,
 
+    frame_ready_pending: bool,
+
     #[cfg(test)]
     read_log: Vec<(u16, u8)>,
 
@@ -118,7 +121,7 @@ impl CpuBus {
             ppu_memory: PpuMemory::new(),
             ppu_nmi_edge_pending: false,
             oam_dma_page_pending: None,
-
+            frame_ready_pending: false,
             #[cfg(test)]
             read_log: Vec::new(),
 
@@ -134,9 +137,20 @@ impl CpuBus {
         &self.ppu
     }
 
+    pub fn framebuffer(
+        &self,
+    ) -> &Framebuffer {
+        self.ppu.framebuffer()
+    }
+
     fn latch_ppu_events(&mut self, events: PpuEvents) {
         if events.nmi_edge() {
             self.ppu_nmi_edge_pending = true;
+        }
+
+        if events.frame_ready() {
+            self.frame_ready_pending =
+                true;
         }
     }
 
@@ -172,6 +186,14 @@ impl CpuBus {
         self.ppu_nmi_edge_pending = false;
 
         pending
+    }
+
+    pub fn take_frame_ready(
+        &mut self,
+    ) -> bool {
+        std::mem::take(
+            &mut self.frame_ready_pending,
+        )
     }
 
     fn ram_index(address: u16) -> usize {
@@ -994,6 +1016,23 @@ mod tests {
                 )
         );
 
+    }
+
+    #[test]
+    fn frame_ready_latch_and_take_once() {
+        let mut bus =
+            build_test_bus();
+
+        bus.frame_ready_pending =
+            true;
+
+        assert!(
+            bus.take_frame_ready()
+        );
+
+        assert!(
+            !bus.take_frame_ready()
+        );
     }
 
     
