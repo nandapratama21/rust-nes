@@ -4,8 +4,13 @@ use crate::framebuffer::{
     SCREEN_WIDTH,
 };
 
+use crate::controller::{
+    NesButton,
+    ControllerState,
+};
+
 pub const WINDOW_SCALE: u32 =
-    3;
+    2;
 
 pub const WINDOW_WIDTH: u32 =
     SCREEN_WIDTH as u32
@@ -44,6 +49,9 @@ pub struct SdlFrontend {
 
     rgba_buffer:
         Vec<u8>,
+
+    controller_1_state:
+        ControllerState,
 }
 
 pub fn create_frame_texture<'a>(
@@ -86,6 +94,56 @@ fn debug_rgba(
         0xFF,
     ]
 }
+
+    fn keycode_to_nes_button(
+        keycode: Keycode,
+    ) -> Option<NesButton> {
+        match keycode {
+            Keycode::X =>
+                Some(
+                    NesButton::A,
+                ),
+
+            Keycode::Z =>
+                Some(
+                    NesButton::B,
+                ),
+
+            Keycode::LShift
+            | Keycode::RShift =>
+                Some(
+                    NesButton::Select,
+                ),
+
+            Keycode::Return =>
+                Some(
+                    NesButton::Start,
+                ),
+
+            Keycode::Up =>
+                Some(
+                    NesButton::Up,
+                ),
+
+            Keycode::Down =>
+                Some(
+                    NesButton::Down,
+                ),
+
+            Keycode::Left =>
+                Some(
+                    NesButton::Left,
+                ),
+
+            Keycode::Right =>
+                Some(
+                    NesButton::Right,
+                ),
+
+            _ =>
+                None,
+        }
+    }
 
 impl SdlFrontend {
     pub fn new()
@@ -161,6 +219,9 @@ impl SdlFrontend {
                     * 4
             ];
 
+        let controller_1_state =
+            ControllerState::default();
+
         Ok(
             Self {
                 _sdl:
@@ -171,9 +232,11 @@ impl SdlFrontend {
                 event_pump,
 
                 rgba_buffer,
+                controller_1_state,
             },
         )
     }
+
 
     pub fn texture_creator(
         &self,
@@ -304,5 +367,197 @@ impl SdlFrontend {
         self.canvas.present();
 
         Ok(())
+    }
+
+    pub fn poll_input(
+        &mut self,
+    ) -> FrontendInput {
+        let mut quit =
+            false;
+
+        for event in
+            self.event_pump
+                .poll_iter()
+        {
+            match event {
+                Event::Quit {
+                    ..
+                } => {
+                    quit =
+                        true;
+                }
+
+                Event::KeyDown {
+                    keycode:
+                        Some(
+                            Keycode::Escape,
+                        ),
+                    ..
+                } => {
+                    quit =
+                        true;
+                }
+
+                Event::KeyDown {
+                    keycode:
+                        Some(keycode),
+                    repeat,
+                    ..
+                } => {
+                    // SDL may emit repeated KeyDown events while a key is
+                    // held. The first event already sets the persistent
+                    // state to pressed, so game polling can observe it every
+                    // frame without processing OS auto-repeat events.
+                    if repeat {
+                        continue;
+                    }
+
+                    if let Some(button) =
+                        keycode_to_nes_button(
+                            keycode,
+                        )
+                    {
+                        self.controller_1_state
+                            .set(
+                                button,
+                                true,
+                            );
+                    }
+                }
+
+                Event::KeyUp {
+                    keycode:
+                        Some(keycode),
+                    ..
+                } => {
+                    // KeyUp represents the single pressed-to-released
+                    // transition. The released state then persists until a
+                    // new non-repeated KeyDown event arrives.
+                    if let Some(button) =
+                        keycode_to_nes_button(
+                            keycode,
+                        )
+                    {
+                        self.controller_1_state
+                            .set(
+                                button,
+                                false,
+                            );
+                    }
+                }
+
+                _ => {}
+            }
+        }
+
+        FrontendInput {
+            quit,
+
+            controller_1:
+                self.controller_1_state,
+        }
+    }
+
+//     pub fn should_quit(
+//         &mut self,
+//     ) -> bool {
+//         for event in
+//             self.event_pump
+//                 .poll_iter()
+//         {
+//             match event {
+//                 Event::Quit { .. }
+//                 | Event::KeyDown {
+//                     keycode:
+//                         Some(
+//                             Keycode::Escape,
+//                         ),
+//                     ..
+//                 } =>
+//                 {
+//                     return true;
+//                 }
+
+//                 _ => {}
+//             }
+//         }
+
+//         false
+//     }
+}
+
+
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+)]
+pub struct FrontendInput {
+    quit: bool,
+
+    controller_1:
+        ControllerState,
+}
+
+impl FrontendInput {
+    pub fn quit(
+        &self,
+    ) -> bool {
+        self.quit
+    }
+
+    pub fn controller_1(
+        &self,
+    ) -> ControllerState {
+        self.controller_1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keycode_to_nes_button_maps_supported_keys() {
+        let mappings = [
+            (Keycode::X, NesButton::A),
+            (Keycode::Z, NesButton::B),
+            (Keycode::LShift, NesButton::Select),
+            (Keycode::RShift, NesButton::Select),
+            (Keycode::Return, NesButton::Start),
+            (Keycode::Up, NesButton::Up),
+            (Keycode::Down, NesButton::Down),
+            (Keycode::Left, NesButton::Left),
+            (Keycode::Right, NesButton::Right),
+        ];
+
+        for (keycode, expected_button) in mappings {
+            assert_eq!(
+                SdlFrontend::keycode_to_nes_button(
+                    keycode,
+                ),
+                Some(expected_button),
+            );
+        }
+    }
+
+    #[test]
+    fn keycode_to_nes_button_rejects_unmapped_keys() {
+        for keycode in [
+            Keycode::Escape,
+            Keycode::Space,
+            Keycode::A,
+        ] {
+            assert_eq!(
+                SdlFrontend::keycode_to_nes_button(
+                    keycode,
+                ),
+                None,
+            );
+        }
     }
 }

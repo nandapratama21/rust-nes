@@ -1,1 +1,6 @@
 /target
+
+# Local ROMs and test assets
+*.nes
+/examples/
+/test_roms/

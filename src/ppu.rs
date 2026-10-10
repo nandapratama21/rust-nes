@@ -7427,6 +7427,15 @@ mod tests {
                 );
         }
 
+        // The visible-pixel path also reads the palette for each dot.
+        // Keep this test focused on the background fetch pipeline.
+        addresses.retain(
+            |address| {
+                !(0x3F00..=0x3FFF)
+                    .contains(address)
+            },
+        );
+
         assert_eq!(
             addresses,
             vec![

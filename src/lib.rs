@@ -9,3 +9,5 @@ pub mod scheduler;
 pub mod ppu_memory;
 pub mod framebuffer;
 pub mod frontend;
+pub mod host_pacer;
+pub mod controller;

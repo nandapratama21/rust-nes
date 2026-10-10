@@ -2,6 +2,10 @@ use crate::framebuffer::Framebuffer;
 use crate::cartridge::Cartridge;
 use crate::ppu::{Ppu, PpuEvents};
 use crate::ppu_memory::PpuMemory;
+use crate::controller::{
+    ControllerState,
+    StandardController,
+};
 
 pub const CPU_RAM_SIZE: usize = 2 * 1024;
 
@@ -50,6 +54,20 @@ const OAMDMA: u16 =
 // write does not.
 const PPUDATA: u16 = 0x2007;
 
+const CONTROLLER_PORT_1: u16 =
+    0x4016;
+
+// A read from $4017 returns controller 2's serial data.
+// A write to $4017 is reserved for the APU frame-counter register.
+const CONTROLLER_PORT_2: u16 =
+    0x4017;
+
+// The remaining bits come from the expansion lines and open bus behavior.
+// NESdev notes that standard NES controller reads commonly appear as $40 or
+// $41, and games such as Paperboy rely on this behavior.
+const CONTROLLER_READ_BASE: u8 =
+    0x40;
+
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BusAccess {
@@ -70,6 +88,10 @@ pub struct CpuBus {
     oam_dma_page_pending: Option<u8>,
 
     frame_ready_pending: bool,
+
+    controller_1: StandardController,
+
+    controller_2: StandardController,
 
     #[cfg(test)]
     read_log: Vec<(u16, u8)>,
@@ -122,6 +144,8 @@ impl CpuBus {
             ppu_nmi_edge_pending: false,
             oam_dma_page_pending: None,
             frame_ready_pending: false,
+            controller_1: StandardController::default(),
+            controller_2: StandardController::default(),
             #[cfg(test)]
             read_log: Vec::new(),
 
@@ -141,6 +165,26 @@ impl CpuBus {
         &self,
     ) -> &Framebuffer {
         self.ppu.framebuffer()
+    }
+
+    pub fn set_controller_1_state(
+        &mut self,
+        state: ControllerState,
+    ) {
+        self.controller_1
+            .set_state(
+                state,
+            );
+    }
+
+    pub fn set_controller_2_state(
+        &mut self,
+        state: ControllerState,
+    ) {
+        self.controller_2
+            .set_state(
+                state,
+            );
     }
 
     fn latch_ppu_events(&mut self, events: PpuEvents) {
@@ -266,6 +310,16 @@ impl CpuBus {
                 .cartridge
                 .cpu_read(address)
                 .unwrap_or(UNIMPLEMENTED_READ_VALUE),
+
+            CONTROLLER_PORT_1 => {
+                CONTROLLER_READ_BASE
+                    | self.controller_1.read()
+            },
+
+            CONTROLLER_PORT_2 => {
+                CONTROLLER_READ_BASE
+                    | self.controller_2.read()
+            },
 
             _ => UNIMPLEMENTED_READ_VALUE,
         };
@@ -398,6 +452,26 @@ impl CpuBus {
                 );
             }
 
+            // The game writes to $4016 to strobe both controllers at once.
+            // It then reads their serial data through separate ports:
+            // $4016 -> player 1, $4017 -> player 2.
+            // This matches the NES controller polling protocol documented by
+            // NESdev: one shared strobe write, followed by separate reads.
+            CONTROLLER_PORT_1 => {
+                let strobe =
+                    value & 0x01 != 0;
+
+                self.controller_1
+                    .write_strobe(
+                        strobe,
+                    );
+
+                self.controller_2
+                    .write_strobe(
+                        strobe,
+                    );
+            }
+
             _ => {
                 // Another unimplemented write, just ignore it
             }
@@ -470,6 +544,8 @@ impl CpuBus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::controller::NesButton;
 
     use crate::cartridge::{
         CHR_ROM_BANK_SIZE, INES_HEADER_SIZE, PRG_ROM_BANK_SIZE, parse_cartridge,
@@ -649,7 +725,7 @@ mod tests {
         assert_eq!(bus.read(0x3FFF), 0);
         assert_eq!(bus.read(0x4000), 0);
         assert_eq!(bus.read(0x4014), 0);
-        assert_eq!(bus.read(0x4016), 0);
+        assert_eq!(bus.read(0x4016), 0x40);
         assert_eq!(bus.read(0x6000), 0);
         assert_eq!(bus.read(0x7FFF), 0);
     }
@@ -1021,7 +1097,7 @@ mod tests {
     #[test]
     fn frame_ready_latch_and_take_once() {
         let mut bus =
-            build_test_bus();
+            build_test_bus_with_chr_ram();
 
         bus.frame_ready_pending =
             true;
@@ -1032,6 +1108,45 @@ mod tests {
 
         assert!(
             !bus.take_frame_ready()
+        );
+    }
+
+    #[test]
+    fn cpu_bus_reads_player_one_from_4016() {
+        let mut bus =
+            build_test_bus_with_chr_ram();
+
+        let mut state =
+            ControllerState::default();
+
+        state.set(
+            NesButton::A,
+            true,
+        );
+
+        bus.set_controller_1_state(
+            state,
+        );
+
+        bus.write(
+            0x4016,
+            1,
+        );
+
+        bus.write(
+            0x4016,
+            0,
+        );
+
+        assert_eq!(
+            bus.read(0x4016),
+            0x41
+        );
+
+        // B is not held.
+        assert_eq!(
+            bus.read(0x4016),
+            0x40
         );
     }
 

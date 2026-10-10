@@ -96,11 +96,47 @@ const DEY_CYCLES: u8 = 2;
 const OPCODE_CMP_IMMEDIATE: u8 = 0xC9;
 const CMP_IMMEDIATE_CYCLES: u8 = 2;
 
+const OPCODE_CMP_ZERO_PAGE: u8 = 0xC5;
+const CMP_ZERO_PAGE_CYCLES: u8 = 3;
+
+const OPCODE_CMP_ZERO_PAGE_X: u8 = 0xD5;
+const CMP_ZERO_PAGE_X_CYCLES: u8 = 4;
+
+const OPCODE_CMP_ABSOLUTE: u8 = 0xCD;
+const CMP_ABSOLUTE_CYCLES: u8 = 4;
+
+const OPCODE_CMP_ABSOLUTE_X: u8 = 0xDD;
+const CMP_ABSOLUTE_X_BASE_CYCLES: u8 = 4;
+const CMP_ABSOLUTE_X_PAGE_CROSS_CYCLES: u8 = 1;
+
+const OPCODE_CMP_ABSOLUTE_Y: u8 = 0xD9;
+const CMP_ABSOLUTE_Y_BASE_CYCLES: u8 = 4;
+const CMP_ABSOLUTE_Y_PAGE_CROSS_CYCLES: u8 = 1;
+
+const OPCODE_CMP_INDEXED_INDIRECT_X: u8 = 0xC1;
+const CMP_INDEXED_INDIRECT_X_CYCLES: u8 = 6;
+
+const OPCODE_CMP_INDIRECT_INDEXED_Y: u8 = 0xD1;
+const CMP_INDIRECT_INDEXED_Y_BASE_CYCLES: u8 = 5;
+const CMP_INDIRECT_INDEXED_Y_PAGE_CROSS_CYCLES: u8 = 1;
+
 const OPCODE_CPX_IMMEDIATE: u8 = 0xE0;
 const CPX_IMMEDIATE_CYCLES: u8 = 2;
 
+const OPCODE_CPX_ZERO_PAGE: u8 = 0xE4;
+const CPX_ZERO_PAGE_CYCLES: u8 = 3;
+
+const OPCODE_CPX_ABSOLUTE: u8 = 0xEC;
+const CPX_ABSOLUTE_CYCLES: u8 = 4;
+
 const OPCODE_CPY_IMMEDIATE: u8 = 0xC0;
 const CPY_IMMEDIATE_CYCLES: u8 = 2;
+
+const OPCODE_CPY_ZERO_PAGE: u8 = 0xC4;
+const CPY_ZERO_PAGE_CYCLES: u8 = 3;
+
+const OPCODE_CPY_ABSOLUTE: u8 = 0xCC;
+const CPY_ABSOLUTE_CYCLES: u8 = 4;
 
 const OPCODE_BNE: u8 = 0xD0;
 const OPCODE_BEQ: u8 = 0xF0;
@@ -164,16 +200,73 @@ const SEC_CYCLES: u8 = 2;
 const OPCODE_CLI: u8 = 0x58;
 const CLI_CYCLES: u8 = 2;
 
+const OPCODE_CLV: u8 = 0xB8;
+const CLV_CYCLES: u8 = 2;
+
 const OPCODE_SEI: u8 = 0x78;
 const SEI_CYCLES: u8 = 2;
+
+const OPCODE_CLD: u8 = 0xD8;
+const CLD_CYCLES: u8 = 2;
+
+const OPCODE_SED: u8 = 0xF8;
+const SED_CYCLES: u8 = 2;
 
 // A = A + operand + Carry
 const OPCODE_ADC_IMMEDIATE: u8 = 0x69;
 const ADC_IMMEDIATE_CYCLES: u8 = 2;
 
+const OPCODE_ADC_ZERO_PAGE: u8 = 0x65;
+const ADC_ZERO_PAGE_CYCLES: u8 = 3;
+
+const OPCODE_ADC_ZERO_PAGE_X: u8 = 0x75;
+const ADC_ZERO_PAGE_X_CYCLES: u8 = 4;
+
+const OPCODE_ADC_ABSOLUTE: u8 = 0x6D;
+const ADC_ABSOLUTE_CYCLES: u8 = 4;
+
+const OPCODE_ADC_ABSOLUTE_X: u8 = 0x7D;
+const ADC_ABSOLUTE_X_BASE_CYCLES: u8 = 4;
+const ADC_ABSOLUTE_X_PAGE_CROSS_CYCLES: u8 = 1;
+
+const OPCODE_ADC_ABSOLUTE_Y: u8 = 0x79;
+const ADC_ABSOLUTE_Y_BASE_CYCLES: u8 = 4;
+const ADC_ABSOLUTE_Y_PAGE_CROSS_CYCLES: u8 = 1;
+
+const OPCODE_ADC_INDEXED_INDIRECT_X: u8 = 0x61;
+const ADC_INDEXED_INDIRECT_X_CYCLES: u8 = 6;
+
+const OPCODE_ADC_INDIRECT_INDEXED_Y: u8 = 0x71;
+const ADC_INDIRECT_INDEXED_Y_BASE_CYCLES: u8 = 5;
+const ADC_INDIRECT_INDEXED_Y_PAGE_CROSS_CYCLES: u8 = 1;
+
 // A = A - operand - (1 - Carry) or A = A + NOT(operand) + Carry
 const OPCODE_SBC_IMMEDIATE: u8 = 0xE9;
 const SBC_IMMEDIATE_CYCLES: u8 = 2;
+
+const OPCODE_SBC_ZERO_PAGE: u8 = 0xE5;
+const SBC_ZERO_PAGE_CYCLES: u8 = 3;
+
+const OPCODE_SBC_ZERO_PAGE_X: u8 = 0xF5;
+const SBC_ZERO_PAGE_X_CYCLES: u8 = 4;
+
+const OPCODE_SBC_ABSOLUTE: u8 = 0xED;
+const SBC_ABSOLUTE_CYCLES: u8 = 4;
+
+const OPCODE_SBC_ABSOLUTE_X: u8 = 0xFD;
+const SBC_ABSOLUTE_X_BASE_CYCLES: u8 = 4;
+const SBC_ABSOLUTE_X_PAGE_CROSS_CYCLES: u8 = 1;
+
+const OPCODE_SBC_ABSOLUTE_Y: u8 = 0xF9;
+const SBC_ABSOLUTE_Y_BASE_CYCLES: u8 = 4;
+const SBC_ABSOLUTE_Y_PAGE_CROSS_CYCLES: u8 = 1;
+
+const OPCODE_SBC_INDEXED_INDIRECT_X: u8 = 0xE1;
+const SBC_INDEXED_INDIRECT_X_CYCLES: u8 = 6;
+
+const OPCODE_SBC_INDIRECT_INDEXED_Y: u8 = 0xF1;
+const SBC_INDIRECT_INDEXED_Y_BASE_CYCLES: u8 = 5;
+const SBC_INDIRECT_INDEXED_Y_PAGE_CROSS_CYCLES: u8 = 1;
 
 // AND, ORA, and EOR update the Zero and Negative flags.
 // BIT updates Zero, Overflow, and Negative, but does not change the
@@ -190,11 +283,83 @@ const SBC_IMMEDIATE_CYCLES: u8 = 2;
 const OPCODE_AND_IMMEDIATE: u8 = 0x29;
 const AND_IMMEDIATE_CYCLES: u8 = 2;
 
+const OPCODE_AND_INDEXED_INDIRECT_X: u8 = 0x21;
+const AND_INDEXED_INDIRECT_X_CYCLES: u8 = 6;
+
+const OPCODE_AND_ZERO_PAGE: u8 = 0x25;
+const AND_ZERO_PAGE_CYCLES: u8 = 3;
+
+const OPCODE_AND_ZERO_PAGE_X: u8 = 0x35;
+const AND_ZERO_PAGE_X_CYCLES: u8 = 4;
+
+const OPCODE_AND_ABSOLUTE: u8 = 0x2D;
+const AND_ABSOLUTE_CYCLES: u8 = 4;
+
+const OPCODE_AND_ABSOLUTE_X: u8 = 0x3D;
+const AND_ABSOLUTE_X_BASE_CYCLES: u8 = 4;
+const AND_ABSOLUTE_X_PAGE_CROSS_CYCLES: u8 = 1;
+
+const OPCODE_AND_ABSOLUTE_Y: u8 = 0x39;
+const AND_ABSOLUTE_Y_BASE_CYCLES: u8 = 4;
+const AND_ABSOLUTE_Y_PAGE_CROSS_CYCLES: u8 = 1;
+
+const OPCODE_AND_INDIRECT_INDEXED_Y: u8 = 0x31;
+const AND_INDIRECT_INDEXED_Y_BASE_CYCLES: u8 = 5;
+const AND_INDIRECT_INDEXED_Y_PAGE_CROSS_CYCLES: u8 = 1;
+
 const OPCODE_ORA_IMMEDIATE: u8 = 0x09;
 const ORA_IMMEDIATE_CYCLES: u8 = 2;
 
+const OPCODE_ORA_ZERO_PAGE: u8 = 0x05;
+const ORA_ZERO_PAGE_CYCLES: u8 = 3;
+
+const OPCODE_ORA_ZERO_PAGE_X: u8 = 0x15;
+const ORA_ZERO_PAGE_X_CYCLES: u8 = 4;
+
+const OPCODE_ORA_ABSOLUTE: u8 = 0x0D;
+const ORA_ABSOLUTE_CYCLES: u8 = 4;
+
+const OPCODE_ORA_ABSOLUTE_X: u8 = 0x1D;
+const ORA_ABSOLUTE_X_BASE_CYCLES: u8 = 4;
+const ORA_ABSOLUTE_X_PAGE_CROSS_CYCLES: u8 = 1;
+
+const OPCODE_ORA_ABSOLUTE_Y: u8 = 0x19;
+const ORA_ABSOLUTE_Y_BASE_CYCLES: u8 = 4;
+const ORA_ABSOLUTE_Y_PAGE_CROSS_CYCLES: u8 = 1;
+
+const OPCODE_ORA_INDEXED_INDIRECT_X: u8 = 0x01;
+const ORA_INDEXED_INDIRECT_X_CYCLES: u8 = 6;
+
+const OPCODE_ORA_INDIRECT_INDEXED_Y: u8 = 0x11;
+const ORA_INDIRECT_INDEXED_Y_BASE_CYCLES: u8 = 5;
+const ORA_INDIRECT_INDEXED_Y_PAGE_CROSS_CYCLES: u8 = 1;
+
 const OPCODE_EOR_IMMEDIATE: u8 = 0x49;
 const EOR_IMMEDIATE_CYCLES: u8 = 2;
+
+const OPCODE_EOR_ZERO_PAGE: u8 = 0x45;
+const EOR_ZERO_PAGE_CYCLES: u8 = 3;
+
+const OPCODE_EOR_ZERO_PAGE_X: u8 = 0x55;
+const EOR_ZERO_PAGE_X_CYCLES: u8 = 4;
+
+const OPCODE_EOR_ABSOLUTE: u8 = 0x4D;
+const EOR_ABSOLUTE_CYCLES: u8 = 4;
+
+const OPCODE_EOR_ABSOLUTE_X: u8 = 0x5D;
+const EOR_ABSOLUTE_X_BASE_CYCLES: u8 = 4;
+const EOR_ABSOLUTE_X_PAGE_CROSS_CYCLES: u8 = 1;
+
+const OPCODE_EOR_ABSOLUTE_Y: u8 = 0x59;
+const EOR_ABSOLUTE_Y_BASE_CYCLES: u8 = 4;
+const EOR_ABSOLUTE_Y_PAGE_CROSS_CYCLES: u8 = 1;
+
+const OPCODE_EOR_INDEXED_INDIRECT_X: u8 = 0x41;
+const EOR_INDEXED_INDIRECT_X_CYCLES: u8 = 6;
+
+const OPCODE_EOR_INDIRECT_INDEXED_Y: u8 = 0x51;
+const EOR_INDIRECT_INDEXED_Y_BASE_CYCLES: u8 = 5;
+const EOR_INDIRECT_INDEXED_Y_PAGE_CROSS_CYCLES: u8 = 1;
 
 const OPCODE_BIT_ZERO_PAGE: u8 = 0x24;
 const BIT_ZERO_PAGE_CYCLES: u8 = 3;
@@ -299,21 +464,45 @@ const LDA_ABSOLUTE_Y_PAGE_CROSS_CYCLES: u8 = 1;
 const OPCODE_STA_ABSOLUTE_Y: u8 = 0x99;
 const STA_ABSOLUTE_Y_CYCLES: u8 = 5;
 
+const OPCODE_LDX_ABSOLUTE: u8 = 0xAE;
+const LDX_ABSOLUTE_CYCLES: u8 = 4;
+
 const OPCODE_LDX_ABSOLUTE_Y: u8 = 0xBE;
 const LDX_ABSOLUTE_Y_BASE_CYCLES: u8 = 4;
 const LDX_ABSOLUTE_Y_PAGE_CROSS_CYCLES: u8 = 1;
 
+const OPCODE_LDX_ZERO_PAGE: u8 = 0xA6;
+const LDX_ZERO_PAGE_CYCLES: u8 = 3;
+
 const OPCODE_LDX_ZERO_PAGE_Y: u8 = 0xB6;
 const LDX_ZERO_PAGE_Y_CYCLES: u8 = 4;
+
+const OPCODE_STX_ABSOLUTE: u8 = 0x8E;
+const STX_ABSOLUTE_CYCLES: u8 = 4;
+
+const OPCODE_STX_ZERO_PAGE: u8 = 0x86;
+const STX_ZERO_PAGE_CYCLES: u8 = 3;
 
 const OPCODE_STX_ZERO_PAGE_Y: u8 = 0x96;
 const STX_ZERO_PAGE_Y_CYCLES: u8 = 4;
 
+const OPCODE_LDY_ZERO_PAGE: u8 = 0xA4;
+const LDY_ZERO_PAGE_CYCLES: u8 = 3;
+
 const OPCODE_LDY_ZERO_PAGE_X: u8 = 0xB4;
 const LDY_ZERO_PAGE_X_CYCLES: u8 = 4;
 
+const OPCODE_STY_ABSOLUTE: u8 = 0x8C;
+const STY_ABSOLUTE_CYCLES: u8 = 4;
+
+const OPCODE_STY_ZERO_PAGE: u8 = 0x84;
+const STY_ZERO_PAGE_CYCLES: u8 = 3;
+
 const OPCODE_STY_ZERO_PAGE_X: u8 = 0x94;
 const STY_ZERO_PAGE_X_CYCLES: u8 = 4;
+
+const OPCODE_LDY_ABSOLUTE: u8 = 0xAC;
+const LDY_ABSOLUTE_CYCLES: u8 = 4;
 
 const OPCODE_LDY_ABSOLUTE_X: u8 = 0xBC;
 const LDY_ABSOLUTE_X_BASE_CYCLES: u8 = 4;
@@ -1562,12 +1751,74 @@ impl Cpu {
                 Ok(LDX_IMMEDIATE_CYCLES)
             }
 
+            OPCODE_LDX_ZERO_PAGE => {
+                let address = self.zero_page_address(bus);
+
+                let value = bus.read(address);
+
+                self.ldx(value);
+
+                Ok(LDX_ZERO_PAGE_CYCLES)
+            }
+
             OPCODE_LDY_IMMEDIATE => {
                 let value = self.read_immediate_operand(bus);
 
                 self.ldy(value);
 
                 Ok(LDY_IMMEDIATE_CYCLES)
+            }
+
+            OPCODE_LDY_ABSOLUTE => {
+                let address = self.absolute_address(bus);
+
+                let value = bus.read(address);
+
+                self.ldy(value);
+
+                Ok(LDY_ABSOLUTE_CYCLES)
+            }
+
+            OPCODE_LDY_ZERO_PAGE => {
+                let address = self.zero_page_address(bus);
+
+                let value = bus.read(address);
+
+                self.ldy(value);
+
+                Ok(LDY_ZERO_PAGE_CYCLES)
+            }
+
+            OPCODE_STX_ABSOLUTE => {
+                let address = self.absolute_address(bus);
+
+                self.stx(bus, address);
+
+                Ok(STX_ABSOLUTE_CYCLES)
+            }
+
+            OPCODE_STX_ZERO_PAGE => {
+                let address = self.zero_page_address(bus);
+
+                self.stx(bus, address);
+
+                Ok(STX_ZERO_PAGE_CYCLES)
+            }
+
+            OPCODE_STY_ABSOLUTE => {
+                let address = self.absolute_address(bus);
+
+                self.sty(bus, address);
+
+                Ok(STY_ABSOLUTE_CYCLES)
+            }
+
+            OPCODE_STY_ZERO_PAGE => {
+                let address = self.zero_page_address(bus);
+
+                self.sty(bus, address);
+
+                Ok(STY_ZERO_PAGE_CYCLES)
             }
 
             OPCODE_LDA_INDEXED_INDIRECT_X => {
@@ -1679,6 +1930,16 @@ impl Cpu {
                 self.sta(bus, address);
 
                 Ok(STA_ABSOLUTE_Y_CYCLES)
+            }
+
+            OPCODE_LDX_ABSOLUTE => {
+                let address = self.absolute_address(bus);
+
+                let value = bus.read(address);
+
+                self.ldx(value);
+
+                Ok(LDX_ABSOLUTE_CYCLES)
             }
 
             OPCODE_LDX_ABSOLUTE_Y => {
@@ -1798,6 +2059,97 @@ impl Cpu {
                 Ok(CMP_IMMEDIATE_CYCLES)
             }
 
+            OPCODE_CMP_ZERO_PAGE => {
+                let address = self.zero_page_address(bus);
+
+                let value = bus.read(address);
+
+                self.cmp(value);
+
+                Ok(CMP_ZERO_PAGE_CYCLES)
+            }
+
+            OPCODE_CMP_ZERO_PAGE_X => {
+                let address = self.zero_page_x_address(bus);
+
+                let value = bus.read(address);
+
+                self.cmp(value);
+
+                Ok(CMP_ZERO_PAGE_X_CYCLES)
+            }
+
+            OPCODE_CMP_ABSOLUTE => {
+                let address = self.absolute_address(bus);
+
+                let value = bus.read(address);
+
+                self.cmp(value);
+
+                Ok(CMP_ABSOLUTE_CYCLES)
+            }
+
+            OPCODE_CMP_ABSOLUTE_X => {
+                let (address, page_crossed) = self.absolute_x_read_address(bus);
+
+                let value = bus.read(address);
+
+                self.cmp(value);
+
+                let cpu_cycles = CMP_ABSOLUTE_X_BASE_CYCLES
+                    + if page_crossed {
+                        CMP_ABSOLUTE_X_PAGE_CROSS_CYCLES
+                    } else {
+                        0
+                    };
+
+                Ok(cpu_cycles)
+            }
+
+            OPCODE_CMP_ABSOLUTE_Y => {
+                let (address, page_crossed) = self.absolute_y_read_address(bus);
+
+                let value = bus.read(address);
+
+                self.cmp(value);
+
+                let cpu_cycles = CMP_ABSOLUTE_Y_BASE_CYCLES
+                    + if page_crossed {
+                        CMP_ABSOLUTE_Y_PAGE_CROSS_CYCLES
+                    } else {
+                        0
+                    };
+
+                Ok(cpu_cycles)
+            }
+
+            OPCODE_CMP_INDEXED_INDIRECT_X => {
+                let address = self.indexed_indirect_x_address(bus);
+
+                let value = bus.read(address);
+
+                self.cmp(value);
+
+                Ok(CMP_INDEXED_INDIRECT_X_CYCLES)
+            }
+
+            OPCODE_CMP_INDIRECT_INDEXED_Y => {
+                let (address, page_crossed) = self.indirect_indexed_y_read_address(bus);
+
+                let value = bus.read(address);
+
+                self.cmp(value);
+
+                let cpu_cycles = CMP_INDIRECT_INDEXED_Y_BASE_CYCLES
+                    + if page_crossed {
+                        CMP_INDIRECT_INDEXED_Y_PAGE_CROSS_CYCLES
+                    } else {
+                        0
+                    };
+
+                Ok(cpu_cycles)
+            }
+
             OPCODE_CPX_IMMEDIATE => {
                 let value = self.read_immediate_operand(bus);
                 self.cpx(value);
@@ -1805,11 +2157,51 @@ impl Cpu {
                 Ok(CPX_IMMEDIATE_CYCLES)
             }
 
+            OPCODE_CPX_ZERO_PAGE => {
+                let address = self.zero_page_address(bus);
+
+                let value = bus.read(address);
+
+                self.cpx(value);
+
+                Ok(CPX_ZERO_PAGE_CYCLES)
+            }
+
+            OPCODE_CPX_ABSOLUTE => {
+                let address = self.absolute_address(bus);
+
+                let value = bus.read(address);
+
+                self.cpx(value);
+
+                Ok(CPX_ABSOLUTE_CYCLES)
+            }
+
             OPCODE_CPY_IMMEDIATE => {
                 let value = self.read_immediate_operand(bus);
                 self.cpy(value);
 
                 Ok(CPY_IMMEDIATE_CYCLES)
+            }
+
+            OPCODE_CPY_ZERO_PAGE => {
+                let address = self.zero_page_address(bus);
+
+                let value = bus.read(address);
+
+                self.cpy(value);
+
+                Ok(CPY_ZERO_PAGE_CYCLES)
+            }
+
+            OPCODE_CPY_ABSOLUTE => {
+                let address = self.absolute_address(bus);
+
+                let value = bus.read(address);
+
+                self.cpy(value);
+
+                Ok(CPY_ABSOLUTE_CYCLES)
             }
 
             OPCODE_BNE => {
@@ -1974,12 +2366,123 @@ impl Cpu {
                 Ok(SEI_CYCLES)
             }
 
+            OPCODE_CLD => {
+                // Because in NES games, the decimal mode is not used, so we can only use set_flag
+                self.set_flag(FLAG_DECIMAL, false);
+
+                Ok(CLD_CYCLES)
+            }
+
+            OPCODE_SED => {
+                // Because in NES games, the decimal mode is not used, so we can only use set_flag
+                self.set_flag(FLAG_DECIMAL, true);
+
+                Ok(SED_CYCLES)
+            }
+
+            OPCODE_CLV => {
+                self.set_flag(FLAG_OVERFLOW, false);
+
+                Ok(CLV_CYCLES)
+            }
+
             OPCODE_ADC_IMMEDIATE => {
                 let value = self.read_immediate_operand(bus);
 
                 self.adc(value);
 
                 Ok(ADC_IMMEDIATE_CYCLES)
+            }
+
+            OPCODE_ADC_ZERO_PAGE => {
+                let address = self.zero_page_address(bus);
+
+                let value = bus.read(address);
+
+                self.adc(value);
+
+                Ok(ADC_ZERO_PAGE_CYCLES)
+            }
+
+            OPCODE_ADC_ZERO_PAGE_X => {
+                let address = self.zero_page_x_address(bus);
+
+                let value = bus.read(address);
+
+                self.adc(value);
+
+                Ok(ADC_ZERO_PAGE_X_CYCLES)
+            }
+
+            OPCODE_ADC_ABSOLUTE => {
+                let address = self.absolute_address(bus);
+
+                let value = bus.read(address);
+
+                self.adc(value);
+
+                Ok(ADC_ABSOLUTE_CYCLES)
+            }
+
+            OPCODE_ADC_ABSOLUTE_X => {
+                let (address, page_crossed) = self.absolute_x_read_address(bus);
+
+                let value = bus.read(address);
+
+                self.adc(value);
+
+                let cpu_cycles = ADC_ABSOLUTE_X_BASE_CYCLES
+                    + if page_crossed {
+                        ADC_ABSOLUTE_X_PAGE_CROSS_CYCLES
+                    } else {
+                        0
+                    };
+
+                Ok(cpu_cycles)
+            }
+
+            OPCODE_ADC_ABSOLUTE_Y => {
+                let (address, page_crossed) = self.absolute_y_read_address(bus);
+
+                let value = bus.read(address);
+
+                self.adc(value);
+
+                let cpu_cycles = ADC_ABSOLUTE_Y_BASE_CYCLES
+                    + if page_crossed {
+                        ADC_ABSOLUTE_Y_PAGE_CROSS_CYCLES
+                    } else {
+                        0
+                    };
+
+                Ok(cpu_cycles)
+            }
+
+            OPCODE_ADC_INDEXED_INDIRECT_X => {
+                let address = self.indexed_indirect_x_address(bus);
+
+                let value = bus.read(address);
+
+                self.adc(value);
+
+                Ok(ADC_INDEXED_INDIRECT_X_CYCLES)
+            }
+
+            OPCODE_ADC_INDIRECT_INDEXED_Y => {
+                let (address, page_crossed) = self.indirect_indexed_y_read_address(bus);
+
+                let value = bus.read(address);
+
+                self.adc(value);
+
+                let cpu_cycles = ADC_INDIRECT_INDEXED_Y_BASE_CYCLES
+                    + if page_crossed {
+                        ADC_INDIRECT_INDEXED_Y_PAGE_CROSS_CYCLES
+                    } else {
+                        0
+                    };
+
+                Ok(cpu_cycles)
             }
 
             OPCODE_SBC_IMMEDIATE => {
@@ -1990,12 +2493,194 @@ impl Cpu {
                 Ok(SBC_IMMEDIATE_CYCLES)
             }
 
+            OPCODE_SBC_ZERO_PAGE => {
+                let address = self.zero_page_address(bus);
+
+                let value = bus.read(address);
+
+                self.sbc(value);
+
+                Ok(SBC_ZERO_PAGE_CYCLES)
+            }
+
+            OPCODE_SBC_ZERO_PAGE_X => {
+                let address = self.zero_page_x_address(bus);
+
+                let value = bus.read(address);
+
+                self.sbc(value);
+
+                Ok(SBC_ZERO_PAGE_X_CYCLES)
+            }
+
+            OPCODE_SBC_ABSOLUTE => {
+                let address = self.absolute_address(bus);
+
+                let value = bus.read(address);
+
+                self.sbc(value);
+
+                Ok(SBC_ABSOLUTE_CYCLES)
+            }
+
+            OPCODE_SBC_ABSOLUTE_X => {
+                let (address, page_crossed) = self.absolute_x_read_address(bus);
+
+                let value = bus.read(address);
+
+                self.sbc(value);
+
+                let cpu_cycles = SBC_ABSOLUTE_X_BASE_CYCLES
+                    + if page_crossed {
+                        SBC_ABSOLUTE_X_PAGE_CROSS_CYCLES
+                    } else {
+                        0
+                    };
+
+                Ok(cpu_cycles)
+            }
+
+            OPCODE_SBC_ABSOLUTE_Y => {
+                let (address, page_crossed) = self.absolute_y_read_address(bus);
+
+                let value = bus.read(address);
+
+                self.sbc(value);
+
+                let cpu_cycles = SBC_ABSOLUTE_Y_BASE_CYCLES
+                    + if page_crossed {
+                        SBC_ABSOLUTE_Y_PAGE_CROSS_CYCLES
+                    } else {
+                        0
+                    };
+
+                Ok(cpu_cycles)
+            }
+
+            OPCODE_SBC_INDEXED_INDIRECT_X => {
+                let address = self.indexed_indirect_x_address(bus);
+
+                let value = bus.read(address);
+
+                self.sbc(value);
+
+                Ok(SBC_INDEXED_INDIRECT_X_CYCLES)
+            }
+
+            OPCODE_SBC_INDIRECT_INDEXED_Y => {
+                let (address, page_crossed) = self.indirect_indexed_y_read_address(bus);
+
+                let value = bus.read(address);
+
+                self.sbc(value);
+
+                let cpu_cycles = SBC_INDIRECT_INDEXED_Y_BASE_CYCLES
+                    + if page_crossed {
+                        SBC_INDIRECT_INDEXED_Y_PAGE_CROSS_CYCLES
+                    } else {
+                        0
+                    };
+
+                Ok(cpu_cycles)
+            }
+
             OPCODE_AND_IMMEDIATE => {
                 let value = self.read_immediate_operand(bus);
 
                 self.and_accumulator(value);
 
                 Ok(AND_IMMEDIATE_CYCLES)
+            }
+
+            OPCODE_AND_ZERO_PAGE_X => {
+                let address = self.zero_page_x_address(bus);
+
+                let value = bus.read(address);
+
+                self.and_accumulator(value);
+
+                Ok(AND_ZERO_PAGE_X_CYCLES)
+            }
+
+            OPCODE_AND_ABSOLUTE => {
+                let address = self.absolute_address(bus);
+
+                let value = bus.read(address);
+
+                self.and_accumulator(value);
+
+                Ok(AND_ABSOLUTE_CYCLES)
+            }
+
+            OPCODE_AND_ABSOLUTE_X => {
+                let (address, page_crossed) = self.absolute_x_read_address(bus);
+
+                let value = bus.read(address);
+
+                self.and_accumulator(value);
+
+                let cpu_cycles = AND_ABSOLUTE_X_BASE_CYCLES
+                    + if page_crossed {
+                        AND_ABSOLUTE_X_PAGE_CROSS_CYCLES
+                    } else {
+                        0
+                    };
+
+                Ok(cpu_cycles)
+            }
+
+            OPCODE_AND_ABSOLUTE_Y => {
+                let (address, page_crossed) = self.absolute_y_read_address(bus);
+
+                let value = bus.read(address);
+
+                self.and_accumulator(value);
+
+                let cpu_cycles = AND_ABSOLUTE_Y_BASE_CYCLES
+                    + if page_crossed {
+                        AND_ABSOLUTE_Y_PAGE_CROSS_CYCLES
+                    } else {
+                        0
+                    };
+
+                Ok(cpu_cycles)
+            }
+
+            OPCODE_AND_INDEXED_INDIRECT_X => {
+                let address = self.indexed_indirect_x_address(bus);
+
+                let value = bus.read(address);
+
+                self.and_accumulator(value);
+
+                Ok(AND_INDEXED_INDIRECT_X_CYCLES)
+            }
+
+            OPCODE_AND_INDIRECT_INDEXED_Y => {
+                let (address, page_crossed) = self.indirect_indexed_y_read_address(bus);
+
+                let value = bus.read(address);
+
+                self.and_accumulator(value);
+
+                let cpu_cycles = AND_INDIRECT_INDEXED_Y_BASE_CYCLES
+                    + if page_crossed {
+                        AND_INDIRECT_INDEXED_Y_PAGE_CROSS_CYCLES
+                    } else {
+                        0
+                    };
+
+                Ok(cpu_cycles)
+            }
+
+            OPCODE_AND_ZERO_PAGE => {
+                let address = self.zero_page_address(bus);
+
+                let value = bus.read(address);
+
+                self.and_accumulator(value);
+
+                Ok(AND_ZERO_PAGE_CYCLES)
             }
 
             OPCODE_ORA_IMMEDIATE => {
@@ -2006,12 +2691,194 @@ impl Cpu {
                 Ok(ORA_IMMEDIATE_CYCLES)
             }
 
+            OPCODE_ORA_ABSOLUTE => {
+                let address = self.absolute_address(bus);
+
+                let value = bus.read(address);
+
+                self.ora(value);
+
+                Ok(ORA_ABSOLUTE_CYCLES)
+            }
+
+            OPCODE_ORA_ZERO_PAGE => {
+                let address = self.zero_page_address(bus);
+
+                let value = bus.read(address);
+
+                self.ora(value);
+
+                Ok(ORA_ZERO_PAGE_CYCLES)
+            }
+
+            OPCODE_ORA_ZERO_PAGE_X => {
+                let address = self.zero_page_x_address(bus);
+
+                let value = bus.read(address);
+
+                self.ora(value);
+
+                Ok(ORA_ZERO_PAGE_X_CYCLES)
+            }
+
+            OPCODE_ORA_ABSOLUTE_X => {
+                let (address, page_crossed) = self.absolute_x_read_address(bus);
+
+                let value = bus.read(address);
+
+                self.ora(value);
+
+                let cpu_cycles = ORA_ABSOLUTE_X_BASE_CYCLES
+                    + if page_crossed {
+                        ORA_ABSOLUTE_X_PAGE_CROSS_CYCLES
+                    } else {
+                        0
+                    };
+
+                Ok(cpu_cycles)
+            }
+
+            OPCODE_ORA_ABSOLUTE_Y => {
+                let (address, page_crossed) = self.absolute_y_read_address(bus);
+
+                let value = bus.read(address);
+
+                self.ora(value);
+
+                let cpu_cycles = ORA_ABSOLUTE_Y_BASE_CYCLES
+                    + if page_crossed {
+                        ORA_ABSOLUTE_Y_PAGE_CROSS_CYCLES
+                    } else {
+                        0
+                    };
+
+                Ok(cpu_cycles)
+            }
+
+            OPCODE_ORA_INDEXED_INDIRECT_X => {
+                let address = self.indexed_indirect_x_address(bus);
+
+                let value = bus.read(address);
+
+                self.ora(value);
+
+                Ok(ORA_INDEXED_INDIRECT_X_CYCLES)
+            }
+
+            OPCODE_ORA_INDIRECT_INDEXED_Y => {
+                let (address, page_crossed) = self.indirect_indexed_y_read_address(bus);
+
+                let value = bus.read(address);
+
+                self.ora(value);
+
+                let cpu_cycles = ORA_INDIRECT_INDEXED_Y_BASE_CYCLES
+                    + if page_crossed {
+                        ORA_INDIRECT_INDEXED_Y_PAGE_CROSS_CYCLES
+                    } else {
+                        0
+                    };
+
+                Ok(cpu_cycles)
+            }
+
             OPCODE_EOR_IMMEDIATE => {
                 let value = self.read_immediate_operand(bus);
 
                 self.eor(value);
 
                 Ok(EOR_IMMEDIATE_CYCLES)
+            }
+
+            OPCODE_EOR_ZERO_PAGE_X => {
+                let address = self.zero_page_x_address(bus);
+
+                let value = bus.read(address);
+
+                self.eor(value);
+
+                Ok(EOR_ZERO_PAGE_X_CYCLES)
+            }
+
+            OPCODE_EOR_ABSOLUTE => {
+                let address = self.absolute_address(bus);
+
+                let value = bus.read(address);
+
+                self.eor(value);
+
+                Ok(EOR_ABSOLUTE_CYCLES)
+            }
+
+            OPCODE_EOR_ABSOLUTE_X => {
+                let (address, page_crossed) = self.absolute_x_read_address(bus);
+
+                let value = bus.read(address);
+
+                self.eor(value);
+
+                let cpu_cycles = EOR_ABSOLUTE_X_BASE_CYCLES
+                    + if page_crossed {
+                        EOR_ABSOLUTE_X_PAGE_CROSS_CYCLES
+                    } else {
+                        0
+                    };
+
+                Ok(cpu_cycles)
+            }
+
+            OPCODE_EOR_ABSOLUTE_Y => {
+                let (address, page_crossed) = self.absolute_y_read_address(bus);
+
+                let value = bus.read(address);
+
+                self.eor(value);
+
+                let cpu_cycles = EOR_ABSOLUTE_Y_BASE_CYCLES
+                    + if page_crossed {
+                        EOR_ABSOLUTE_Y_PAGE_CROSS_CYCLES
+                    } else {
+                        0
+                    };
+
+                Ok(cpu_cycles)
+            }
+
+            OPCODE_EOR_INDEXED_INDIRECT_X => {
+                let address = self.indexed_indirect_x_address(bus);
+
+                let value = bus.read(address);
+
+                self.eor(value);
+
+                Ok(EOR_INDEXED_INDIRECT_X_CYCLES)
+            }
+
+            OPCODE_EOR_INDIRECT_INDEXED_Y => {
+                let (address, page_crossed) = self.indirect_indexed_y_read_address(bus);
+
+                let value = bus.read(address);
+
+                self.eor(value);
+
+                let cpu_cycles = EOR_INDIRECT_INDEXED_Y_BASE_CYCLES
+                    + if page_crossed {
+                        EOR_INDIRECT_INDEXED_Y_PAGE_CROSS_CYCLES
+                    } else {
+                        0
+                    };
+
+                Ok(cpu_cycles)
+            }
+
+            OPCODE_EOR_ZERO_PAGE => {
+                let address = self.zero_page_address(bus);
+
+                let value = bus.read(address);
+
+                self.eor(value);
+
+                Ok(EOR_ZERO_PAGE_CYCLES)
             }
 
             OPCODE_BIT_ZERO_PAGE => {
